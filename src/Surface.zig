@@ -382,7 +382,7 @@ pub fn updateTerminalCursorDefaultsLocked(self: *Surface, style: Config.CursorSt
 
 fn applyTerminalCursorDefaultsLocked(self: *Surface) void {
     const cursor = self.terminal_cursor;
-    inline for (std.enums.values(ghostty_vt.ScreenSet.Key)) |key| {
+    for (std.enums.values(ghostty_vt.ScreenSet.Key)) |key| {
         if (!cursor.style_overrides.contains(key)) {
             if (self.terminal.screens.get(key)) |screen| {
                 screen.cursor.cursor_style = cursor.default_style;
