@@ -13,7 +13,7 @@ const active_tab_state = @import("appwindow/active_tab.zig");
 const titlebar = AppWindow.titlebar;
 const font = AppWindow.font;
 const overlays = AppWindow.overlays;
-const split_layout = AppWindow.split_layout;
+const split_layout = @import("appwindow/split_layout.zig");
 const file_explorer = AppWindow.file_explorer;
 const file_backend = @import("file_backend.zig");
 const markdown_preview = @import("preview/markdown.zig");
@@ -2259,20 +2259,12 @@ fn windowMetrics(win: *window_backend.Window) WindowMetrics {
 
 fn syncGridFromWindowSize(width: i32, height: i32) void {
     if (width <= 0 or height <= 0) return;
-    const render_padding: f32 = 10;
     const tb_offset: f32 = @floatCast(titlebarHeight());
     const left_panels_w = AppWindow.leftPanelsWidth();
     const right_panels_w = AppWindow.rightPanelsWidthForWindow(width);
-    const explicit_left: f32 = @floatFromInt(split_layout.DEFAULT_PADDING);
-    const explicit_right: f32 = @as(f32, @floatFromInt(split_layout.DEFAULT_PADDING)) + overlays.SCROLLBAR_WIDTH;
-    const explicit_top: f32 = @floatFromInt(split_layout.DEFAULT_PADDING);
-    const explicit_bottom: f32 = @floatFromInt(split_layout.DEFAULT_PADDING);
-
-    const total_width_padding = left_panels_w + right_panels_w + explicit_left + explicit_right;
-    const total_height_padding = render_padding * 2 + tb_offset + explicit_top + explicit_bottom;
-
-    const avail_width = @as(f32, @floatFromInt(width)) - total_width_padding;
-    const avail_height = @as(f32, @floatFromInt(height)) - total_height_padding;
+    const insets = split_layout.windowInsets(tb_offset, left_panels_w, right_panels_w);
+    const avail_width = @as(f32, @floatFromInt(width)) - insets.width;
+    const avail_height = @as(f32, @floatFromInt(height)) - insets.height;
 
     const new_cols: u16 = @intFromFloat(@max(1, avail_width / font.cell_width));
     const new_rows: u16 = @intFromFloat(@max(1, avail_height / font.cell_height));
@@ -2644,20 +2636,6 @@ pub const ScrollbarState = struct {
     len: usize,
 };
 
-/// Convert mouse position to terminal cell coordinates.
-pub fn mouseToCell(xpos: f64, ypos: f64) CellPos {
-    const padding_d: f64 = 10;
-    const tb_d = titlebarHeight();
-    const sidebar_d: f64 = @floatCast(titlebar.sidebarWidth());
-    const col_f = (xpos - sidebar_d - padding_d) / @as(f64, font.cell_width);
-    const row_f = (ypos - padding_d - tb_d) / @as(f64, font.cell_height);
-
-    const col = if (col_f < 0) 0 else if (col_f >= @as(f64, @floatFromInt(AppWindow.term_cols))) AppWindow.term_cols - 1 else @as(usize, @intFromFloat(col_f));
-    const row = if (row_f < 0) 0 else if (row_f >= @as(f64, @floatFromInt(AppWindow.term_rows))) AppWindow.term_rows - 1 else @as(usize, @intFromFloat(row_f));
-
-    return .{ .col = col, .row = row };
-}
-
 fn splitRectForSurface(surface: *Surface) ?split_layout.SplitRect {
     for (0..split_layout.g_split_rect_count) |i| {
         const rect = split_layout.g_split_rects[i];
@@ -2677,7 +2655,7 @@ const ScrollbarTarget = struct {
     top_pad: f32,
 };
 
-fn scrollbarTargetAt(xpos: f64, ypos: f64, window_w: f32, window_h: f32, top_pad: f32) ?ScrollbarTarget {
+fn scrollbarTargetAt(xpos: f64, ypos: f64, window_w: f32, window_h: f32) ?ScrollbarTarget {
     if (split_layout.g_split_rect_count > 1) {
         for (0..split_layout.g_split_rect_count) |i| {
             const rect = split_layout.g_split_rects[i];
@@ -2704,6 +2682,7 @@ fn scrollbarTargetAt(xpos: f64, ypos: f64, window_w: f32, window_h: f32, top_pad
     }
 
     const surface = AppWindow.activeSurface() orelse return null;
+    const top_pad: f32 = @floatFromInt(surfaceGridOrigin(surface).y);
     if (!overlays.scrollbarHitTestForSurface(surface, xpos, ypos, 0, 0, window_w, window_h, top_pad)) return null;
     return .{
         .surface = surface,
@@ -2748,17 +2727,21 @@ pub fn scrollbarForSurfaceLocked(surface: *Surface) ScrollbarState {
     };
 }
 
-/// Window-pixel origin of the surface's drawn cell grid (see
-/// `split_layout.gridOrigin`), or null when the surface has no live rect.
-fn surfaceGridOrigin(surface: *Surface) ?split_layout.GridOrigin {
-    const rect = splitRectForSurface(surface) orelse return null;
-    const single_pane = split_layout.soleTerminalSurface() == surface;
-    return split_layout.gridOrigin(rect, surface.getPadding(), single_pane);
+/// Window-pixel origin of the surface's drawn cell grid. Before layout has
+/// populated the cache, assume a terminal spanning the content area.
+fn surfaceGridOrigin(surface: *Surface) split_layout.GridOrigin {
+    if (splitRectForSurface(surface)) |rect| return split_layout.gridOrigin(rect, surface.getPadding());
+
+    const pad = split_layout.terminalPadding();
+    return .{
+        .x = @as(i32, @intFromFloat(AppWindow.leftPanelsWidth())) + @as(i32, @intCast(pad.left)),
+        .y = @as(i32, @intFromFloat(titlebarHeight())) + @as(i32, @intCast(pad.top)),
+    };
 }
 
 /// Convert a window mouse position to a cell in the clicked split surface.
 fn mouseToSurfaceCell(surface: *Surface, xpos: f64, ypos: f64) CellPos {
-    const origin = surfaceGridOrigin(surface) orelse return mouseToCell(xpos, ypos);
+    const origin = surfaceGridOrigin(surface);
     const col_f = (xpos - @as(f64, @floatFromInt(origin.x))) / @as(f64, @floatCast(font.cell_width));
     const row_f = (ypos - @as(f64, @floatFromInt(origin.y))) / @as(f64, @floatCast(font.cell_height));
     const cols = @max(@as(usize, 1), @as(usize, @intCast(surface.size.grid.cols)));
@@ -2771,16 +2754,8 @@ fn mouseToSurfaceCell(surface: *Surface, xpos: f64, ypos: f64) CellPos {
 }
 
 fn mouseToSurfacePixel(surface: *Surface, xpos: i32, ypos: i32) struct { x: i32, y: i32 } {
-    if (surfaceGridOrigin(surface)) |origin| {
-        return .{
-            .x = xpos - origin.x,
-            .y = ypos - origin.y,
-        };
-    }
-    return .{
-        .x = xpos - @as(i32, @intFromFloat(titlebar.sidebarWidth())) - 10,
-        .y = ypos - @as(i32, @intFromFloat(titlebarHeight())) - 10,
-    };
+    const origin = surfaceGridOrigin(surface);
+    return .{ .x = xpos - origin.x, .y = ypos - origin.y };
 }
 
 /// Update split focus based on mouse position (focus follows mouse).
@@ -6717,9 +6692,7 @@ fn handleMouseButton(ev: platform_input.MouseButtonEvent) void {
             const fb = window_backend.framebufferSize(win);
             const w_f: f32 = @floatFromInt(fb.width);
             const h_f: f32 = @floatFromInt(fb.height);
-            const tb_f: f32 = @floatCast(titlebarHeight());
-            const top_pad: f32 = 10 + tb_f;
-            if (scrollbarTargetAt(xpos, ypos, w_f, h_f, top_pad)) |target| {
+            if (scrollbarTargetAt(xpos, ypos, w_f, h_f)) |target| {
                 if (overlays.scrollbarGeometryForSurface(target.surface, target.view_h, target.top_pad)) |geo| {
                     overlays.scrollbar.g_scrollbar_dragging = true;
                     g_scrollbar_drag_surface = target.surface;
@@ -7238,12 +7211,10 @@ fn handleMouseMove(ev: platform_input.MouseMoveEvent) void {
     const fb = window_backend.framebufferSize(win);
     const w_f: f32 = @floatFromInt(fb.width);
     const h_f: f32 = @floatFromInt(fb.height);
-    const tb_f: f32 = @floatCast(titlebarHeight());
-    const top_pad: f32 = 10 + tb_f;
 
     const was_hover = overlays.scrollbar.g_scrollbar_hover;
     overlays.scrollbar.g_scrollbar_hover = false;
-    if (scrollbarTargetAt(xpos, ypos, w_f, h_f, top_pad)) |target| {
+    if (scrollbarTargetAt(xpos, ypos, w_f, h_f)) |target| {
         overlays.scrollbar.g_scrollbar_hover = true;
         if (!was_hover) overlays.scrollbarShowForSurface(target.surface);
     }
@@ -7252,8 +7223,6 @@ fn handleMouseMove(ev: platform_input.MouseMoveEvent) void {
     if (overlays.scrollbar.g_scrollbar_dragging) {
         if (g_scrollbar_drag_surface) |surface| {
             overlays.scrollbarDragForSurface(surface, ypos, g_scrollbar_drag_view_y, g_scrollbar_drag_view_h, g_scrollbar_drag_top_pad);
-        } else {
-            overlays.scrollbarDrag(ypos, h_f, top_pad);
         }
         return;
     }
