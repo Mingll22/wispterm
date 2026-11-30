@@ -2109,6 +2109,10 @@ const RuntimeState = struct {
     left_click_tracker: click_tracker.ClickTracker = .{},
     // Route a reported press's drag and release to the same terminal.
     mouse_report: mouse_dispatch.TerminalMouseReportState(*Surface) = .{},
+    sidebar_resize: struct {
+        hovered: bool = false,
+        dragging: bool = false,
+    } = .{},
 };
 threadlocal var g_runtime_state: RuntimeState = .{};
 
@@ -2204,8 +2208,6 @@ const CommandCharSuppressors = struct {
     ai_history: ?u21 = null,
 };
 threadlocal var command_char_suppressors: CommandCharSuppressors = .{};
-pub threadlocal var g_sidebar_resize_hover: bool = false; // Mouse is over the sidebar resize edge
-pub threadlocal var g_sidebar_resize_dragging: bool = false; // Currently dragging the sidebar edge
 pub threadlocal var g_explorer_resize_hover: bool = false; // Mouse is over the file explorer resize edge
 pub threadlocal var g_explorer_resize_dragging: bool = false; // Currently dragging the file explorer edge
 pub threadlocal var g_browser_resize_hover: bool = false; // Mouse is over the embedded browser edge
@@ -2364,13 +2366,16 @@ fn blurBrowserUrlBarIfFocused() void {
     markBrowserUrlBarDirty();
 }
 
+pub fn resetSidebarResize() void {
+    g_runtime_state.sidebar_resize = .{};
+}
+
 pub fn cancelTransientMouseState(win: anytype) void {
     g_divider_hover = false;
     g_divider_dragging = false;
     g_divider_drag_handle = null;
     g_divider_drag_layout = null;
-    g_sidebar_resize_hover = false;
-    g_sidebar_resize_dragging = false;
+    resetSidebarResize();
     g_explorer_resize_hover = false;
     g_explorer_resize_dragging = false;
     g_browser_resize_hover = false;
@@ -6257,8 +6262,8 @@ fn handleMouseButton(ev: platform_input.MouseButtonEvent) void {
             const over_browser_url_bar = hitTestBrowserUrlBar(xpos, ypos);
             if (!over_browser_url_bar) blurBrowserUrlBarIfFocused();
             if (hitTestSidebarResizeHandle(xpos, ypos)) {
-                g_sidebar_resize_dragging = true;
-                g_sidebar_resize_hover = true;
+                g_runtime_state.sidebar_resize.dragging = true;
+                g_runtime_state.sidebar_resize.hovered = true;
                 platform_cursor.set(.size_we);
                 return;
             }
@@ -6809,10 +6814,13 @@ fn handleMouseButton(ev: platform_input.MouseButtonEvent) void {
                 platform_cursor.set(.arrow);
                 return;
             }
-            if (g_sidebar_resize_dragging) {
-                g_sidebar_resize_dragging = false;
-                g_sidebar_resize_hover = hitTestSidebarResizeHandle(xpos, ypos);
-                platform_cursor.set(if (g_sidebar_resize_hover) .size_we else .arrow);
+            if (g_runtime_state.sidebar_resize.dragging) {
+                // Button releases are drained before coalesced pointer moves.
+                // Commit the release coordinate even if its move is still queued.
+                applySidebarWidthFromMouse(xpos);
+                g_runtime_state.sidebar_resize.dragging = false;
+                g_runtime_state.sidebar_resize.hovered = hitTestSidebarResizeHandle(xpos, ypos);
+                platform_cursor.set(if (g_runtime_state.sidebar_resize.hovered) .size_we else .arrow);
                 return;
             }
             if (g_explorer_resize_dragging) {
@@ -6999,7 +7007,7 @@ fn handleMouseMove(ev: platform_input.MouseMoveEvent) void {
         platform_cursor.set(.arrow);
         return;
     }
-    if (g_sidebar_resize_dragging) {
+    if (g_runtime_state.sidebar_resize.dragging) {
         applySidebarWidthFromMouse(xpos);
         platform_cursor.set(.size_we);
         return;
@@ -7135,11 +7143,11 @@ fn handleMouseMove(ev: platform_input.MouseMoveEvent) void {
         const over_sidebar_resize = hitTestSidebarResizeHandle(xpos, ypos);
         if (over_sidebar_resize) {
             platform_cursor.set(.size_we);
-            g_sidebar_resize_hover = true;
+            g_runtime_state.sidebar_resize.hovered = true;
             return;
-        } else if (g_sidebar_resize_hover) {
+        } else if (g_runtime_state.sidebar_resize.hovered) {
             platform_cursor.set(.arrow);
-            g_sidebar_resize_hover = false;
+            g_runtime_state.sidebar_resize.hovered = false;
         }
         const over_explorer_resize = hitTestFileExplorerResizeHandle(xpos, ypos);
         if (over_explorer_resize) {
@@ -7427,6 +7435,9 @@ fn terminalMouseReportTarget(x_i: i32, y_i: i32) ?*Surface {
 /// Begin a reported press for an event that landed on terminal content.
 /// Returns true if the press was consumed (delivered to the PTY).
 fn beginTerminalMouseReport(ev: platform_input.MouseButtonEvent) bool {
+    // The resize handle straddles the sidebar's right edge. Its terminal-side
+    // pixels still initiate a sidebar drag in mouse-reporting applications.
+    if (ev.button == .left and hitTestSidebarResizeHandle(@floatFromInt(ev.x), @floatFromInt(ev.y))) return false;
     const surface = terminalMouseReportTarget(ev.x, ev.y) orelse return false;
     const button = platformMouseButton(ev.button);
     updateFocusFromMouse(ev.x, ev.y);
