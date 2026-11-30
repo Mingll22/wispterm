@@ -12,12 +12,37 @@ const font = AppWindow.font;
 const Surface = @import("../Surface.zig");
 const SplitTree = @import("../split_tree.zig");
 const renderer = @import("../renderer.zig");
+const display = @import("../platform/display.zig");
 const preview_close_button = @import("../input/preview_close_button.zig");
 
 const TabState = tab.TabState;
 pub const MAX_SPLITS_PER_TAB = tab.MAX_SPLITS_PER_TAB;
 const SPLIT_DIVIDER_WIDTH = tab.SPLIT_DIVIDER_WIDTH;
-pub const DEFAULT_PADDING = tab.DEFAULT_PADDING;
+const horizontal_padding: u32 = 10;
+const vertical_padding_dip: u32 = 8;
+
+fn terminalPaddingAtDpi(dpi: u32) renderer.size.Padding {
+    const vertical = (vertical_padding_dip * dpi + display.default_dpi / 2) / display.default_dpi;
+    return .{
+        .top = vertical,
+        .bottom = vertical,
+        .left = horizontal_padding,
+        .right = horizontal_padding + @as(u32, @intFromFloat(overlays.SCROLLBAR_WIDTH)),
+    };
+}
+
+pub fn terminalPadding() renderer.size.Padding {
+    return terminalPaddingAtDpi(font.g_dpi);
+}
+
+/// Space outside the grid in a single terminal spanning the content area.
+pub fn windowInsets(titlebar_h: f32, left_panels_w: f32, right_panels_w: f32) struct { width: f32, height: f32 } {
+    const padding = terminalPadding();
+    return .{
+        .width = left_panels_w + right_panels_w + @as(f32, @floatFromInt(padding.horizontal())),
+        .height = titlebar_h + @as(f32, @floatFromInt(padding.vertical())),
+    };
+}
 
 /// Pixel rectangle for a split leaf, including computed terminal dimensions.
 /// The leaf may be a terminal or a non-terminal pane (e.g. a preview); use
@@ -88,19 +113,11 @@ pub const GridOrigin = struct {
     y: i32,
 };
 
-/// Where the render loop draws a surface's cell grid, in window pixels, so
-/// mouse hit-testing maps onto the cells the user actually sees.
-///
-/// Split panes draw inside their rect's viewport at `rect + padding`. The lone
-/// terminal pane instead draws at `titlebar + pad.top` (see the single-surface
-/// path in `AppWindow`). `computeSplitLayout` extends an edge rect to the
-/// window's left edge but not to the top, so a lone pane's `rect.y` sits
-/// `DEFAULT_PADDING` below the titlebar; subtract it to land on the drawn grid.
-pub fn gridOrigin(rect: SplitRect, pad: renderer.size.Padding, single_pane: bool) GridOrigin {
-    const top_inset: i32 = if (single_pane) @intCast(DEFAULT_PADDING) else 0;
+/// Single and split panes both draw cells at their viewport origin plus padding.
+pub fn gridOrigin(rect: SplitRect, pad: renderer.size.Padding) GridOrigin {
     return .{
         .x = rect.x + @as(i32, @intCast(pad.left)),
-        .y = rect.y - top_inset + @as(i32, @intCast(pad.top)),
+        .y = rect.y + @as(i32, @intCast(pad.top)),
     };
 }
 
@@ -158,30 +175,49 @@ pub fn previewCloseButtonAtPoint(x: i32, y: i32) ?SplitTree.Node.Handle {
     return null;
 }
 
-pub const ContentRect = struct { x: f32, y: f32, w: f32, h: f32 };
+pub const ContentRect = struct {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
 
-/// The rectangle the active tab's split tree is laid out in, in framebuffer
-/// pixels: the window minus the titlebar, the side panels, and
-/// `DEFAULT_PADDING` on all four sides. This is the rectangle the render
-/// loop passes to `computeSplitLayout`; divider hit-testing and dragging must
-/// use the same one or the grab band drifts off the drawn divider.
+    pub fn pixels(self: ContentRect) PixelRect {
+        return .{
+            .x = @intFromFloat(self.x),
+            .y = @intFromFloat(self.y),
+            .w = @intFromFloat(self.w),
+            .h = @intFromFloat(self.h),
+        };
+    }
+};
+
+/// Lay out panes and hit-test dividers in the same rectangle. The terminal
+/// viewport already has its own vertical padding, so leave the full height
+/// below the titlebar available to the split tree.
 pub fn splitContentRect(fb_width: anytype, fb_height: anytype, titlebar_h: f32, left_panels_w: f32, right_panels_w: f32) ContentRect {
-    const pad: f32 = @floatFromInt(DEFAULT_PADDING);
+    const pad: f32 = @floatFromInt(horizontal_padding);
     return .{
         .x = left_panels_w + pad,
-        .y = titlebar_h + pad,
+        .y = titlebar_h,
         .w = @as(f32, @floatFromInt(fb_width)) - left_panels_w - right_panels_w - 2 * pad,
-        .h = @as(f32, @floatFromInt(fb_height)) - titlebar_h - 2 * pad,
+        .h = @as(f32, @floatFromInt(fb_height)) - titlebar_h,
     };
 }
 
-test "splitContentRect matches the rectangle the render loop lays splits out in" {
-    // Render loop: content_y = padding + titlebar, content_h = fb_h - content_y - padding.
-    const rect = splitContentRect(@as(u32, 1000), @as(u32, 700), 40, 200, 300);
-    try std.testing.expectEqual(@as(f32, 210), rect.x);
-    try std.testing.expectEqual(@as(f32, 50), rect.y);
-    try std.testing.expectEqual(@as(f32, 480), rect.w);
-    try std.testing.expectEqual(@as(f32, 640), rect.h);
+test "splitContentRect leaves vertical padding to the terminal grid" {
+    const rect = splitContentRect(@as(u32, 1000), @as(u32, 700), 40, 200, 300).pixels();
+    try std.testing.expectEqual(PixelRect{ .x = 210, .y = 40, .w = 480, .h = 660 }, rect);
+
+    const viewport = panePixelRect(.{ .x = 0, .y = 0, .width = 1, .height = 1 }, rect);
+    try std.testing.expectEqual(PixelRect{ .x = 200, .y = 40, .w = 500, .h = 660 }, viewport);
+    var size: renderer.size.Size = .{
+        .screen = .{ .width = @intCast(viewport.w), .height = @intCast(viewport.h) },
+        .cell = .{ .width = 8, .height = 16 },
+        .padding = terminalPaddingAtDpi(display.default_dpi),
+    };
+    size.computeGrid();
+    try std.testing.expectEqual(@as(u16, 40), size.grid.rows);
+    try std.testing.expectEqual(@as(u32, 24), terminalPaddingAtDpi(144).vertical());
 }
 
 /// Check if a point is over a split divider.
@@ -250,7 +286,7 @@ pub fn hitTestDivider(x: i32, y: i32) ?DividerHit {
     return null;
 }
 
-const PixelRect = struct { x: i32, y: i32, w: i32, h: i32 };
+pub const PixelRect = struct { x: i32, y: i32, w: i32, h: i32 };
 
 fn panePixelRect(slot: SplitTree.Spatial.Slot, content: PixelRect) PixelRect {
     // Convert normalized coords to pixels
@@ -286,13 +322,13 @@ fn panePixelRect(slot: SplitTree.Spatial.Slot, content: PixelRect) PixelRect {
 
     // Extend splits at left edge to window edge (consistent left margin)
     if (at_left_edge) {
-        px -= @intCast(DEFAULT_PADDING);
-        pw += @intCast(DEFAULT_PADDING);
+        px -= @intCast(horizontal_padding);
+        pw += @intCast(horizontal_padding);
     }
 
     // Extend splits at right edge to window edge (so scrollbar hugs window edge)
     if (at_right_edge) {
-        pw += @intCast(DEFAULT_PADDING);
+        pw += @intCast(horizontal_padding);
     }
     pw = @max(pw, 1);
     ph = @max(ph, 1);
@@ -306,12 +342,7 @@ fn desktopLayout(rect: PixelRect, content: PixelRect, slot: SplitTree.Spatial.Sl
         .height = @intCast(rect.h),
         .cell_width = font.cell_width,
         .cell_height = font.cell_height,
-        .padding = .{
-            .top = DEFAULT_PADDING,
-            .bottom = DEFAULT_PADDING,
-            .left = DEFAULT_PADDING,
-            .right = @intFromFloat(overlays.SCROLLBAR_WIDTH + DEFAULT_PADDING),
-        },
+        .padding = terminalPadding(),
         .split = .{ slot.x, slot.y, slot.width, slot.height },
         .content_size = .{ content.w, content.h },
     };
@@ -320,7 +351,7 @@ fn desktopLayout(rect: PixelRect, content: PixelRect, slot: SplitTree.Spatial.Sl
 /// Apply Web-authored geometry through the same pixel/grid path as painting,
 /// including for a background tab with no cached viewport rectangles.
 pub fn updateRemoteWorkspaceGeometry(allocator: std.mem.Allocator, tree: *const SplitTree, area: ContentRect) void {
-    const content: PixelRect = .{ .x = @intFromFloat(area.x), .y = @intFromFloat(area.y), .w = @intFromFloat(area.w), .h = @intFromFloat(area.h) };
+    const content = area.pixels();
     var spatial = tree.spatial(allocator) catch return;
     defer spatial.deinit(allocator);
     var it = tree.surfaces();
@@ -335,7 +366,7 @@ pub fn updateRemoteWorkspaceGeometry(allocator: std.mem.Allocator, tree: *const 
 pub fn updateRemoteWindowGeometry(width: i32, height: i32) void {
     const allocator = AppWindow.g_allocator orelse return;
     const area = splitContentRect(width, height, AppWindow.currentTitlebarHeight(), AppWindow.leftPanelsWidth(), AppWindow.rightPanelsWidthForWindow(width));
-    const content: PixelRect = .{ .x = @intFromFloat(area.x), .y = @intFromFloat(area.y), .w = @intFromFloat(area.w), .h = @intFromFloat(area.h) };
+    const content = area.pixels();
     const active_tab = AppWindow.activeTab();
     for (tab.g_tabs[0..tab.g_tab_count]) |maybe_tab| {
         const tab_state = maybe_tab orelse continue;
@@ -375,15 +406,7 @@ fn reclaimLegacyControls(tree: *const SplitTree, handle: SplitTree.Node.Handle) 
 /// Compute split layout for a tab, returning pixel rects for each surface.
 /// Each surface is resized to fit its allocated area with proper padding.
 /// Returns the number of surfaces (0 if tree is empty).
-pub fn computeSplitLayout(
-    active_tab: *TabState,
-    content_x: i32,
-    content_y: i32,
-    content_w: i32,
-    content_h: i32,
-    cw: f32, // font.cell_width
-    ch: f32, // font.cell_height
-) usize {
+pub fn computeSplitLayout(active_tab: *TabState, content: PixelRect) usize {
     g_split_rect_count = 0;
     // Consume the one-shot immediate-resize request before any early return.
     // Tab switches always request it, and the render gate treats a pending
@@ -392,15 +415,11 @@ pub fn computeSplitLayout(
     // every loop iteration until a terminal tab was shown (issue #675).
     const immediate_resize = AppWindow.consumeImmediateLayoutResize();
     if (active_tab.tree.isEmpty()) return 0;
-    const content: PixelRect = .{ .x = content_x, .y = content_y, .w = content_w, .h = content_h };
 
     // Get spatial representation (normalized 0-1 coordinates)
     const allocator = AppWindow.g_allocator orelse return 0;
     var spatial = active_tab.tree.spatial(allocator) catch return 0;
     defer spatial.deinit(allocator);
-
-    _ = cw;
-    _ = ch;
 
     const resize_policy: Surface.ResizePolicy = if (immediate_resize)
         .immediate
@@ -523,19 +542,15 @@ test "split_layout: paneless tab consumes the immediate-resize request" {
     var ai_chat_tab = TabState{ .kind = .ai_chat, .tree = SplitTree.empty };
 
     AppWindow.requestImmediateLayoutResize();
-    try std.testing.expectEqual(@as(usize, 0), computeSplitLayout(&ai_chat_tab, 0, 0, 800, 600, 8, 16));
+    try std.testing.expectEqual(@as(usize, 0), computeSplitLayout(&ai_chat_tab, .{ .x = 0, .y = 0, .w = 800, .h = 600 }));
     try std.testing.expect(!AppWindow.consumeImmediateLayoutResize());
 }
 
-test "split_layout: gridOrigin matches the drawn grid for single and split panes" {
+test "split_layout: gridOrigin applies only the terminal padding" {
     var surface: Surface = undefined;
-    const titlebar_h: i32 = 34;
-    const left_panels_w: i32 = 40;
-    // A lone pane's rect as computeSplitLayout builds it: x extended to the
-    // left panels edge, y left at DEFAULT_PADDING below the titlebar.
     const rect = SplitRect{
-        .x = left_panels_w,
-        .y = titlebar_h + @as(i32, @intCast(DEFAULT_PADDING)),
+        .x = 40,
+        .y = 34,
         .width = 800,
         .height = 600,
         .cols = 80,
@@ -543,15 +558,6 @@ test "split_layout: gridOrigin matches the drawn grid for single and split panes
         .pane = .{ .terminal = &surface },
         .handle = .root,
     };
-    const pad = renderer.size.Padding{ .top = 13, .bottom = 13, .left = 11, .right = 24 };
-
-    // Single pane: the render loop draws at (left_panels_w + pad.left, titlebar + pad.top).
-    const single = gridOrigin(rect, pad, true);
-    try std.testing.expectEqual(left_panels_w + 11, single.x);
-    try std.testing.expectEqual(titlebar_h + 13, single.y);
-
-    // Split pane: drawn inside the rect viewport at rect + padding.
-    const split = gridOrigin(rect, pad, false);
-    try std.testing.expectEqual(rect.x + 11, split.x);
-    try std.testing.expectEqual(rect.y + 13, split.y);
+    const pad = renderer.size.Padding{ .top = 8, .bottom = 8, .left = 10, .right = 22 };
+    try std.testing.expectEqual(GridOrigin{ .x = 50, .y = 42 }, gridOrigin(rect, pad));
 }

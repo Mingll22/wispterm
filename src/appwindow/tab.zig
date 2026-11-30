@@ -56,7 +56,6 @@ fn sessionAgentState(session: *ai_chat.Session) agent_detector.State {
 pub const MAX_TABS = 32;
 pub const MAX_SPLITS_PER_TAB = 16;
 pub const SPLIT_DIVIDER_WIDTH: i32 = 2;
-pub const DEFAULT_PADDING: u32 = 10;
 
 // Tab close button
 pub const TAB_CLOSE_BTN_W: f32 = 36;

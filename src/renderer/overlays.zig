@@ -13,7 +13,7 @@ const titlebar = AppWindow.titlebar;
 const font = AppWindow.font;
 const tab = AppWindow.tab;
 const gpu = AppWindow.gpu;
-const split_layout = AppWindow.split_layout;
+const split_layout = @import("../appwindow/split_layout.zig");
 const browser_panel = AppWindow.browser_panel;
 const Surface = @import("../Surface.zig");
 const SplitTree = @import("../split_tree.zig");
@@ -102,7 +102,6 @@ pub const renderScrollbar = scrollbar.renderScrollbar;
 pub const scrollbarHitTest = scrollbar.scrollbarHitTest;
 pub const scrollbarHitTestForSurface = scrollbar.scrollbarHitTestForSurface;
 pub const scrollbarThumbHitTest = scrollbar.scrollbarThumbHitTest;
-pub const scrollbarDrag = scrollbar.scrollbarDrag;
 pub const scrollbarDragForSurface = scrollbar.scrollbarDragForSurface;
 
 pub const RESIZE_OVERLAY_DURATION_MS = resize.RESIZE_OVERLAY_DURATION_MS;

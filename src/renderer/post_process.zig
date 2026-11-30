@@ -17,6 +17,7 @@ const ui_pipeline = @import("ui_pipeline.zig");
 const cell_renderer = AppWindow.cell_renderer;
 const background_image = AppWindow.background_image;
 const Renderer = @import("Renderer.zig");
+const Padding = @import("size.zig").Padding;
 const policy = @import("post_process_policy.zig");
 const render_diagnostics = @import("../render_diagnostics.zig");
 
@@ -186,7 +187,7 @@ fn renderPostProcess(width: c_int, height: c_int) void {
 /// Helper: render a frame to FBO, then apply post-processing to screen.
 /// Render with post-processing. Called after updateTerminalCells() has
 /// already been called under the lock — this only does GL work.
-pub fn renderFrameWithPostFromCells(rend: *const Renderer, width: c_int, height: c_int, padding: f32) void {
+pub fn renderFrameWithPostFromCells(rend: *const Renderer, width: c_int, height: c_int, padding: Padding) void {
     ensurePostFBO(width, height);
 
     // 1. Render terminal to FBO
@@ -194,7 +195,7 @@ pub fn renderFrameWithPostFromCells(rend: *const Renderer, width: c_int, height:
     ui_pipeline.setProjection(@floatFromInt(width), @floatFromInt(height));
     gpu.state.clear(AppWindow.g_theme.background[0], AppWindow.g_theme.background[1], AppWindow.g_theme.background[2], 1.0);
     background_image.drawFullscreen(@floatFromInt(width), @floatFromInt(height));
-    cell_renderer.drawCells(rend, @floatFromInt(height), padding, padding);
+    cell_renderer.drawCells(rend, @floatFromInt(height), @floatFromInt(padding.left), @floatFromInt(padding.top));
 
     // 2. Apply post-processing shader to screen
     renderPostProcess(width, height);

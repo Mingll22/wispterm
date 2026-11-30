@@ -111,7 +111,7 @@ const d3d11_ui_smoke = @import("renderer/d3d11_ui_smoke.zig");
 const d3d11_recreate_smoke = @import("renderer/d3d11_recreate_smoke.zig");
 const d3d11_fallback_marker = @import("renderer/gpu/d3d11/fallback_marker.zig");
 pub const gpu = @import("renderer/gpu/gpu.zig");
-pub const split_layout = @import("appwindow/split_layout.zig");
+const split_layout = @import("appwindow/split_layout.zig");
 const render_gate = @import("appwindow/render_gate.zig");
 const ai_stream_gate = @import("appwindow/ai_stream_gate.zig");
 const frame_scheduler = @import("appwindow/frame_scheduler.zig");
@@ -1643,10 +1643,8 @@ const TabState = tab.TabState;
 // Split layout — see appwindow/split_layout.zig
 pub const SplitRect = split_layout.SplitRect;
 pub const DividerHit = split_layout.DividerHit;
-pub const DEFAULT_PADDING = split_layout.DEFAULT_PADDING;
 pub const surfaceAtPoint = split_layout.surfaceAtPoint;
 pub const hitTestDivider = split_layout.hitTestDivider;
-const computeSplitLayout = split_layout.computeSplitLayout;
 
 /// Draw a thin accent-colored focus border around a split-leaf rect, in
 /// window-absolute coordinates (GL origin bottom-left). Used to indicate the
@@ -5806,24 +5804,12 @@ fn renderResizeFrame(width: i32, height: i32) void {
         );
     }
 
-    // Match exactly what computeSplitLayout → setScreenSize computes for a
-    // root (full-window) surface, so term_cols/term_rows stay in sync and
-    // new tabs don't see a spurious resize on first render.
-    //
-    // Width: render-loop subtracts 2*render_padding, then edge extensions add
-    //        it back for the root surface, so only explicit L+R matter.
-    // Height: render-loop subtracts (render_padding+TB) top and render_padding
-    //         bottom, then setScreenSize subtracts explicit T+B on top of that.
-    const padding_left: f32 = @floatFromInt(DEFAULT_PADDING);
-    const padding_right: f32 = @as(f32, @floatFromInt(DEFAULT_PADDING)) + overlays.SCROLLBAR_WIDTH;
-    const padding_top: f32 = @floatFromInt(DEFAULT_PADDING);
-    const padding_bottom: f32 = @floatFromInt(DEFAULT_PADDING);
-    const render_padding: f32 = 10;
     const tb = currentTitlebarHeight();
     const left_panels_w = leftPanelsWidth();
     const right_panels_w = rightPanelsWidthForWindow(width);
-    const avail_w = @as(f32, @floatFromInt(width)) - left_panels_w - right_panels_w - padding_left - padding_right;
-    const avail_h = @as(f32, @floatFromInt(height)) - (render_padding * 2 + tb) - padding_top - padding_bottom;
+    const insets = split_layout.windowInsets(tb, left_panels_w, right_panels_w);
+    const avail_w = @as(f32, @floatFromInt(width)) - insets.width;
+    const avail_h = @as(f32, @floatFromInt(height)) - insets.height;
     if (avail_w <= 0 or avail_h <= 0) return;
 
     const new_cols: u16 = @intFromFloat(@max(1, avail_w / font.cell_width));
@@ -5863,14 +5849,11 @@ fn renderResizeFrame(width: i32, height: i32) void {
     if (activeTab()) |active_tab| {
         // Compute split layout — also calls setScreenSize on each surface,
         // which corrects the per-surface dimensions for splits.
-        const content_x: i32 = @intFromFloat(left_panels_w + render_padding);
-        const content_y: i32 = @intFromFloat(render_padding + tb);
-        const content_w: i32 = @intFromFloat(@as(f32, @floatFromInt(width)) - left_panels_w - right_panels_w - render_padding * 2);
-        const content_h: i32 = @intFromFloat(@as(f32, @floatFromInt(height)) - (render_padding + tb) - render_padding);
+        const content = split_layout.splitContentRect(width, height, tb, left_panels_w, right_panels_w).pixels();
         const split_count = blk: {
             const perf = ui_perf.begin("appwindow.resize_compute_split_layout");
             defer perf.end();
-            break :blk computeSplitLayout(active_tab, content_x, content_y, content_w, content_h, font.cell_width, font.cell_height);
+            break :blk split_layout.computeSplitLayout(active_tab, content);
         };
         if (g_allocator) |alloc| remote_sync.syncLayout(remoteSyncHost(), alloc);
 
@@ -5912,12 +5895,12 @@ fn renderResizeFrame(width: i32, height: i32) void {
                 ui_pipeline.setProjection(@floatFromInt(fb_width), @floatFromInt(fb_height));
                 clearWithBackground(fb_width, fb_height);
 
-                const pad = surface.getPadding();
-                const pad_top = @as(f32, @floatFromInt(pad.top)) + titlebar_offset;
+                const origin = split_layout.gridOrigin(split_layout.g_split_rects[0], surface.getPadding());
+                const pad_top: f32 = @floatFromInt(origin.y);
                 titlebar.renderTitlebar(@floatFromInt(fb_width), @floatFromInt(fb_height), titlebar_offset);
                 titlebar.renderSidebar(@floatFromInt(fb_width), @floatFromInt(fb_height), titlebar_offset);
                 file_explorer_renderer.render(@floatFromInt(fb_width), @floatFromInt(fb_height), titlebar_offset);
-                cell_renderer.drawCells(rend, @floatFromInt(fb_height), left_panels_w + @as(f32, @floatFromInt(pad.left)), pad_top);
+                cell_renderer.drawCells(rend, @floatFromInt(fb_height), @floatFromInt(origin.x), pad_top);
                 overlays.renderScrollbar(@floatFromInt(fb_width), @floatFromInt(fb_height), pad_top);
                 overlays.renderResizeOverlayWithOffset(@floatFromInt(fb_width), @floatFromInt(fb_height), titlebar_offset);
             }
@@ -5989,8 +5972,8 @@ fn renderResizeFrame(width: i32, height: i32) void {
             // Restore full viewport for dividers
             gpu.state.setViewport(0, 0, @intCast(fb_width), @intCast(fb_height));
             ui_pipeline.setProjection(@floatFromInt(fb_width), @floatFromInt(fb_height));
-            overlays.renderSplitDividers(active_tab, content_x, content_y, content_w, content_h, @floatFromInt(fb_height));
-            overlays.renderPaneAgentDots(active_tab, content_x, content_y, content_w, content_h, @floatFromInt(fb_height));
+            overlays.renderSplitDividers(active_tab, content.x, content.y, content.w, content.h, @floatFromInt(fb_height));
+            overlays.renderPaneAgentDots(active_tab, content.x, content.y, content.w, content.h, @floatFromInt(fb_height));
         }
     } else {
         gpu.state.setViewport(0, 0, @intCast(fb_width), @intCast(fb_height));
@@ -6039,12 +6022,11 @@ fn renderResizeFrame(width: i32, height: i32) void {
 }
 
 fn resizeWindowToGrid() void {
-    const padding: f32 = 10;
-    const tb = currentTitlebarHeight();
-    const content_w: f32 = font.cell_width * @as(f32, @floatFromInt(term_cols));
-    const content_h: f32 = font.cell_height * @as(f32, @floatFromInt(term_rows));
-    const win_w: i32 = @intFromFloat(content_w + leftPanelsWidth() + rightPanelsWidth() + padding * 2);
-    const win_h: i32 = @intFromFloat(content_h + padding + (padding + tb));
+    const insets = split_layout.windowInsets(currentTitlebarHeight(), leftPanelsWidth(), rightPanelsWidth());
+    const content_w = font.cell_width * @as(f32, @floatFromInt(term_cols));
+    const content_h = font.cell_height * @as(f32, @floatFromInt(term_rows));
+    const win_w: i32 = @intFromFloat(content_w + insets.width);
+    const win_h: i32 = @intFromFloat(content_h + insets.height);
     if (g_window) |w| window_backend.resizeClientArea(w, win_w, win_h);
 }
 
@@ -8478,49 +8460,8 @@ fn runMainLoop(self: *AppWindow) !void {
         }
     }
 
-    // Ghostty approach: calculate grid size from ACTUAL window size.
-    // This ensures the terminal is created with dimensions that match
-    // what setScreenSize will compute, avoiding any resize on startup.
-    //
-    // Padding breakdown for a SINGLE FULL-WINDOW split:
-    // - Render loop: content_w = fb_width - 20 (symmetric padding)
-    // - computeSplitLayout: adds back padding for edge splits: pw = content_w + 20 = fb_width
-    // - setScreenSize: subtracts explicit_padding: avail = pw - 32 (L=10, R=22)
-    // - So total subtracted from fb_width: 32
-    //
-    // For height:
-    // - Render loop: content_h = fb_height - top_padding - padding = fb_height - 44 - 10 = fb_height - 54
-    //   (where top_padding = padding + titlebar = 10 + 34 = 44)
-    // - computeSplitLayout: no edge extension for top/bottom, so ph = content_h
-    // - setScreenSize: subtracts explicit_padding: avail = ph - 20 (T=10, B=10)
-    // - So total subtracted from fb_height: 54 + 20 = 74
-    //   Wait, let me recalculate...
-    //   Actually: content_h = fb_height - (10+34) - 10 = fb_height - 54
-    //   Then setScreenSizeWithPolicy: avail_h = content_h - 20 = fb_height - 74
-    //
-    // Actually there might be edge extension for top/bottom too. Let me just match exactly:
-    // For a full-window single split (at all edges):
-    //   pw = fb_width (after adding back padding for left+right edges)
-    //   ph = content_h = fb_height - top_padding - padding = fb_height - 44 - 10 = fb_height - 54
-    //   Wait, is there edge extension for y too?
-    //
-    // Looking at the code: only left/right edges get extension, not top/bottom.
-    // So:
-    //   setScreenSizeWithPolicy(pw=fb_width, ph=fb_height-54, explicit_padding)
-    //   avail_w = fb_width - 10 - 22 = fb_width - 32
-    //   avail_h = (fb_height - 54) - 10 - 10 = fb_height - 74
-    const titlebar_height = currentTitlebarHeight();
-    const explicit_left: f32 = @floatFromInt(DEFAULT_PADDING);
-    const explicit_right: f32 = @as(f32, @floatFromInt(DEFAULT_PADDING)) + overlays.SCROLLBAR_WIDTH;
-    const explicit_top: f32 = @floatFromInt(DEFAULT_PADDING);
-    const explicit_bottom: f32 = @floatFromInt(DEFAULT_PADDING);
-    const render_padding: f32 = 10;
-    const initial_left_panels_w: f32 = leftPanelsWidth();
-
-    // For width: pw = fb_width - left_panels_w, then subtract explicit_padding
-    const total_width_padding = initial_left_panels_w + explicit_left + explicit_right;
-    // For height: ph = fb_height - (render_padding + titlebar) - render_padding, then subtract explicit_padding
-    const total_height_padding = (render_padding + titlebar_height) + render_padding + explicit_top + explicit_bottom; // 44 + 10 + 20 = 74
+    // Use the same grid insets as the render path for the initial window size.
+    const grid_insets = split_layout.windowInsets(currentTitlebarHeight(), leftPanelsWidth(), 0);
 
     // Initial sizing precedence:
     //   1. quake mode -> quake frame
@@ -8531,8 +8472,8 @@ fn runMainLoop(self: *AppWindow) !void {
     // Grid size needed for term_cols/term_rows (used by branches 2 and 4).
     const desired_grid_width = font.cell_width * @as(f32, @floatFromInt(term_cols));
     const desired_grid_height = font.cell_height * @as(f32, @floatFromInt(term_rows));
-    const target_fb_width: i32 = @intFromFloat(desired_grid_width + total_width_padding);
-    const target_fb_height: i32 = @intFromFloat(desired_grid_height + total_height_padding);
+    const target_fb_width: i32 = @intFromFloat(desired_grid_width + grid_insets.width);
+    const target_fb_height: i32 = @intFromFloat(desired_grid_height + grid_insets.height);
 
     if (g_quake_mode) {
         // Seed the remembered frame from disk so the drop-down reopens at the
@@ -8557,8 +8498,8 @@ fn runMainLoop(self: *AppWindow) !void {
     const actual_height: f32 = @floatFromInt(init_fb.height);
 
     // Calculate grid that fits in this window
-    const avail_width = actual_width - total_width_padding;
-    const avail_height = actual_height - total_height_padding;
+    const avail_width = actual_width - grid_insets.width;
+    const avail_height = actual_height - grid_insets.height;
 
     const computed_cols: u16 = @intFromFloat(@max(1, avail_width / font.cell_width));
     const computed_rows: u16 = @intFromFloat(@max(1, avail_height / font.cell_height));
@@ -8999,12 +8940,9 @@ fn runMainLoop(self: *AppWindow) !void {
         frame_timing.endStage(.atlas_sync, atlas_sync_stage);
         const draw_stage = frame_timing.beginStage();
 
-        // Render padding constants - used for content area and titlebar positioning
-        const padding: f32 = 10;
         const titlebar_offset = syncWindowTitlebarHeight(win);
         const left_panels_w = leftPanelsWidth();
         const right_panels_w = rightPanelsWidthForWindow(fb_width);
-        const top_padding: f32 = padding + titlebar_offset;
         logFrameGeometryIfChanged(win, fb_width, fb_height, titlebar_offset);
         {
             const perf = ui_perf.begin("appwindow.browser_panel_sync");
@@ -9013,12 +8951,8 @@ fn runMainLoop(self: *AppWindow) !void {
         }
 
         if (activeTab()) |active_tab| {
-            // Compute split layout for the active tab
-            const content_x: i32 = @intFromFloat(left_panels_w + padding);
-            const content_y: i32 = @intFromFloat(top_padding);
-            const content_w: i32 = @intFromFloat(@as(f32, @floatFromInt(fb_width)) - left_panels_w - right_panels_w - padding * 2);
-            const content_h: i32 = @intFromFloat(@as(f32, @floatFromInt(fb_height)) - top_padding - padding);
-            const split_count = computeSplitLayout(active_tab, content_x, content_y, content_w, content_h, font.cell_width, font.cell_height);
+            const content = split_layout.splitContentRect(fb_width, fb_height, titlebar_offset, left_panels_w, right_panels_w).pixels();
+            const split_count = split_layout.computeSplitLayout(active_tab, content);
             remote_sync.syncLayout(remoteSyncHost(), allocator);
             control_api.syncPanes(allocator);
             control_api.syncUiState(allocator);
@@ -9075,7 +9009,7 @@ fn runMainLoop(self: *AppWindow) !void {
                         needs_rebuild = cell_renderer.updateTerminalCells(rend, &surface.terminal);
                     }
                     if (needs_rebuild) cell_renderer.rebuildCells(rend);
-                    post_process.renderFrameWithPostFromCells(rend, fb_width, fb_height, padding);
+                    post_process.renderFrameWithPostFromCells(rend, fb_width, fb_height, surface.getPadding());
                 }
             } else if (split_layout.soleTerminalSurface()) |surface| {
                 // Single terminal pane (no splits): original simple rendering
@@ -9099,14 +9033,13 @@ fn runMainLoop(self: *AppWindow) !void {
                     ui_pipeline.setProjection(@floatFromInt(fb_width), @floatFromInt(fb_height));
                     clearWithBackground(fb_width, fb_height);
 
-                    // Use surface's computed padding (includes titlebar offset from content_y)
-                    const pad = surface.getPadding();
-                    const pad_top = @as(f32, @floatFromInt(pad.top)) + titlebar_offset;
+                    const origin = split_layout.gridOrigin(split_layout.g_split_rects[0], surface.getPadding());
+                    const pad_top: f32 = @floatFromInt(origin.y);
                     titlebar.renderTitlebar(@floatFromInt(fb_width), @floatFromInt(fb_height), titlebar_offset);
                     titlebar.renderSidebar(@floatFromInt(fb_width), @floatFromInt(fb_height), titlebar_offset);
                     file_explorer_renderer.render(@floatFromInt(fb_width), @floatFromInt(fb_height), titlebar_offset);
-                    cell_renderer.drawCells(rend, @floatFromInt(fb_height), left_panels_w + @as(f32, @floatFromInt(pad.left)), pad_top);
-                    includeRendererDamage(&present_damage, rend, left_panels_w + @as(f32, @floatFromInt(pad.left)), pad_top, fb_width, fb_height);
+                    cell_renderer.drawCells(rend, @floatFromInt(fb_height), @floatFromInt(origin.x), pad_top);
+                    includeRendererDamage(&present_damage, rend, @floatFromInt(origin.x), pad_top, fb_width, fb_height);
                     overlays.renderScrollbar(@floatFromInt(fb_width), @floatFromInt(fb_height), pad_top);
 
                     // Render resize overlay centered in content area (offset for titlebar)
@@ -9241,8 +9174,8 @@ fn runMainLoop(self: *AppWindow) !void {
                     ui_pipeline.setProjection(@floatFromInt(fb_width), @floatFromInt(fb_height));
 
                     // Draw split dividers and per-pane agent dots
-                    overlays.renderSplitDividers(active_tab, content_x, content_y, content_w, content_h, @floatFromInt(fb_height));
-                    overlays.renderPaneAgentDots(active_tab, content_x, content_y, content_w, content_h, @floatFromInt(fb_height));
+                    overlays.renderSplitDividers(active_tab, content.x, content.y, content.w, content.h, @floatFromInt(fb_height));
+                    overlays.renderPaneAgentDots(active_tab, content.x, content.y, content.w, content.h, @floatFromInt(fb_height));
                 }
             }
         } else if (!post_process.g_post_enabled) {

@@ -182,12 +182,6 @@ pub fn scrollbarThumbHitTest(ypos: f64, window_height: f32, top_padding: f32) bo
     return gl_y >= geo.thumb_y and gl_y <= geo.thumb_y + geo.thumb_h;
 }
 
-/// Handle scrollbar drag: convert pixel y to scroll position.
-pub fn scrollbarDrag(ypos: f64, window_height: f32, top_padding: f32) void {
-    const surface = AppWindow.activeSurface() orelse return;
-    scrollbarDragForSurface(surface, ypos, 0, window_height, top_padding);
-}
-
 /// Handle scrollbar drag for a specific surface viewport.
 pub fn scrollbarDragForSurface(surface: *Surface, ypos: f64, view_y: f32, view_height: f32, top_padding: f32) void {
     const sb = AppWindow.input.scrollbarForSurface(surface);
