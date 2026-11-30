@@ -167,7 +167,6 @@ const log = std.log.scoped(.app_window);
 // Type aliases from config module
 const Color = Config.Color;
 const Theme = Config.Theme;
-const CursorStyle = Config.CursorStyle;
 const hexToColor = Config.hexToColor;
 const parseColor = Config.parseColor;
 
@@ -282,7 +281,7 @@ pub fn init(allocator: std.mem.Allocator, app: *App) !AppWindow {
     g_theme = app.theme;
     Surface.setCreationThemeColors(g_theme);
     applyUiEffect(.{ .needs_rebuild = true });
-    g_cursor_style = app.cursor_style;
+    g_appwindow_state.terminal_cursor_style = app.cursor_style;
     g_cursor_blink = app.cursor_blink;
     overlays.g_debug_fps = app.debug_fps;
     overlays.g_debug_draw_calls = app.debug_draw_calls;
@@ -4763,8 +4762,7 @@ pub fn handleActiveSurfaceChangeWithinTab() void {
 
 fn clearUiStateOnTabChange() void {
     input.g_selecting = false;
-    input.g_sidebar_resize_hover = false;
-    input.g_sidebar_resize_dragging = false;
+    input.resetSidebarResize();
     input.g_explorer_resize_hover = false;
     input.g_explorer_resize_dragging = false;
     input.g_browser_resize_hover = false;
@@ -4918,7 +4916,7 @@ fn flushAgentHistoryStoreIfDirty(force: bool) void {
 }
 
 fn spawnTabWithCwd(allocator: std.mem.Allocator, cwd: platform_pty_command.Cwd) bool {
-    if (!tab.spawnTabWithCwd(allocator, term_cols, term_rows, g_cursor_style, g_cursor_blink, cwd)) return false;
+    if (!tab.spawnTabWithCwd(allocator, term_cols, term_rows, g_appwindow_state.terminal_cursor_style, g_cursor_blink, cwd)) return false;
     clearUiStateOnTabChange();
     return true;
 }
@@ -4948,7 +4946,7 @@ pub fn startTmuxSession(ssh_cmd: []const u8, password: []const u8, profile_name:
         term_cols,
         term_rows,
         tab.g_scrollback_limit,
-        g_cursor_style,
+        g_appwindow_state.terminal_cursor_style,
         g_cursor_blink,
         ssh_conn,
     );
@@ -4961,7 +4959,7 @@ pub fn spawnTabWithCommandUtf8ReturningSurface(command: []const u8) ?*Surface {
 
     var cwd_buf: platform_pty_command.CwdBuffer = undefined;
     const cwd = getActiveCwd(&cwd_buf);
-    if (!tab.spawnTabWithCommandAndCwd(allocator, term_cols, term_rows, platform_pty_command.commandLineFromOwned(command_line), g_cursor_style, g_cursor_blink, cwd)) return null;
+    if (!tab.spawnTabWithCommandAndCwd(allocator, term_cols, term_rows, platform_pty_command.commandLineFromOwned(command_line), g_appwindow_state.terminal_cursor_style, g_cursor_blink, cwd)) return null;
     clearUiStateOnTabChange();
     return activeSurface();
 }
@@ -5014,7 +5012,7 @@ fn spawnLocalShellCommandLine(shell_cmd: platform_pty_command.CommandLine) bool 
     const allocator = g_allocator orelse return false;
     var cwd_buf: platform_pty_command.CwdBuffer = undefined;
     const cwd = getActiveCwd(&cwd_buf);
-    if (!tab.spawnTabWithCommandAndCwd(allocator, term_cols, term_rows, shell_cmd, g_cursor_style, g_cursor_blink, cwd)) return false;
+    if (!tab.spawnTabWithCommandAndCwd(allocator, term_cols, term_rows, shell_cmd, g_appwindow_state.terminal_cursor_style, g_cursor_blink, cwd)) return false;
     clearUiStateOnTabChange();
     return true;
 }
@@ -5549,7 +5547,7 @@ pub fn splitFocusedReturningSurface(direction: SplitTree.Split.Direction) ?*Surf
     var cwd_buf: platform_pty_command.CwdBuffer = undefined;
     const split_kind = if (activeSurface()) |s| s.launch_kind else .local;
     const cwd = if (split_kind == .local) getActiveCwd(&cwd_buf) else null;
-    const surface = tab.splitFocusedReturningSurface(allocator, direction, font.cell_width, font.cell_height, g_cursor_style, g_cursor_blink, cwd) orelse return null;
+    const surface = tab.splitFocusedReturningSurface(allocator, direction, font.cell_width, font.cell_height, g_appwindow_state.terminal_cursor_style, g_cursor_blink, cwd) orelse return null;
     if (surface.ssh_connection) |conn| {
         if (conn.usesPasswordAuth()) {
             const pw = conn.password();
@@ -5712,7 +5710,6 @@ pub fn consumeImmediateLayoutResize() bool {
     return windowState().consumeImmediateLayoutResize();
 }
 
-pub threadlocal var g_cursor_style: CursorStyle = .block; // Default cursor style
 pub threadlocal var g_cursor_blink: bool = true; // Whether cursor should blink (default: true like Ghostty)
 pub threadlocal var g_cursor_blink_visible: bool = true; // Current blink state (toggled by timer)
 pub threadlocal var g_last_blink_time: i64 = 0; // Timestamp of last blink toggle
@@ -6246,7 +6243,7 @@ fn applyReloadedConfig(allocator: std.mem.Allocator, cfg: *const Config) void {
     g_theme = cfg.resolved_theme;
     Surface.setCreationThemeColors(g_theme);
     applyUiEffect(.{ .needs_rebuild = true });
-    g_cursor_style = cfg.@"cursor-style";
+    g_appwindow_state.terminal_cursor_style = cfg.@"cursor-style";
     g_cursor_blink = cfg.@"cursor-style-blink";
     overlays.g_debug_fps = cfg.@"wispterm-debug-fps";
     overlays.g_debug_draw_calls = cfg.@"wispterm-debug-draw-calls";
@@ -6283,7 +6280,7 @@ fn applyReloadedConfig(allocator: std.mem.Allocator, cfg: *const Config) void {
         }
     }
 
-    // Sync cursor style to all tabs' terminals (rendering reads from terminal state)
+    // Update the defaults owned by each terminal surface.
     for (0..tab.g_tab_count) |ti| {
         if (tab.g_tabs[ti]) |tb| {
             // Update all surfaces in this tab's split tree
@@ -6291,12 +6288,7 @@ fn applyReloadedConfig(allocator: std.mem.Allocator, cfg: *const Config) void {
             while (it.next()) |entry| {
                 entry.surface.render_state.mutex.lock();
                 entry.surface.updateTerminalThemeColorsLocked(g_theme);
-                entry.surface.terminal.screens.active.cursor.cursor_style = switch (g_cursor_style) {
-                    .bar => .bar,
-                    .block => .block,
-                    .underline => .underline,
-                    .block_hollow => .block_hollow,
-                };
+                entry.surface.updateTerminalCursorDefaultsLocked(g_appwindow_state.terminal_cursor_style, g_cursor_blink);
                 entry.surface.render_state.mutex.unlock();
             }
         }
@@ -6637,7 +6629,7 @@ fn applyRemoteWorkspaceAction(request: remote_workspace.Request) remote_workspac
         .can_mutate = remoteWorkspaceCanMutate(),
         .cell_width = font.cell_width,
         .cell_height = font.cell_height,
-        .cursor_style = g_cursor_style,
+        .cursor_style = g_appwindow_state.terminal_cursor_style,
         .cursor_blink = g_cursor_blink,
         .surfaceProtected = remoteWorkspaceSurfaceProtected,
         .closeTab = closeRemoteWorkspaceTab,
@@ -6795,8 +6787,8 @@ fn ctlSpawnTab(req: control_api.SpawnRequest) ?*Surface {
             const ok = if (req.command.len != 0) inner: {
                 const command_line = platform_pty_command.allocCommandLineFromUtf8(allocator, req.command) catch break :inner false;
                 defer platform_pty_command.freeCommandLine(allocator, command_line);
-                break :inner tab.spawnTabWithCommandAndCwd(allocator, term_cols, term_rows, platform_pty_command.commandLineFromOwned(command_line), g_cursor_style, g_cursor_blink, cwd);
-            } else tab.spawnTabWithCwd(allocator, term_cols, term_rows, g_cursor_style, g_cursor_blink, cwd);
+                break :inner tab.spawnTabWithCommandAndCwd(allocator, term_cols, term_rows, platform_pty_command.commandLineFromOwned(command_line), g_appwindow_state.terminal_cursor_style, g_cursor_blink, cwd);
+            } else tab.spawnTabWithCwd(allocator, term_cols, term_rows, g_appwindow_state.terminal_cursor_style, g_cursor_blink, cwd);
             if (!ok) break :blk null;
             clearUiStateOnTabChange();
             break :blk activeSurface();
@@ -6811,7 +6803,7 @@ fn ctlSpawnTab(req: control_api.SpawnRequest) ?*Surface {
                 direction,
                 font.cell_width,
                 font.cell_height,
-                g_cursor_style,
+                g_appwindow_state.terminal_cursor_style,
                 g_cursor_blink,
                 cwd,
                 platform_pty_command.commandLineFromOwned(command_line),
@@ -8327,7 +8319,7 @@ fn runMainLoop(self: *AppWindow) !void {
     defer font.g_ft_lib = null;
 
     std.debug.print("Requested font: {s} (weight: {})\n", .{ requested_font, @intFromEnum(requested_weight) });
-    std.debug.print("Cursor style: {s}, blink: {}\n", .{ @tagName(g_cursor_style), g_cursor_blink });
+    std.debug.print("Cursor style: {s}, blink: {}\n", .{ @tagName(g_appwindow_state.terminal_cursor_style), g_cursor_blink });
 
     // Initialize system font discovery (keep alive for fallback lookups)
     var font_discovery: ?font_backend.FontDiscovery = font_backend.FontDiscovery.init() catch |err| blk: {
@@ -8591,7 +8583,7 @@ fn runMainLoop(self: *AppWindow) !void {
             // on both present paths so the loop spins at the GPU's max rate.
             // Session restore and the normal shell-tab plan are skipped — the
             // benchmark owns the single virtual surface for its whole run.
-            const spawn = tab.spawnBenchmarkTab(allocator, term_cols, term_rows, g_cursor_style, g_cursor_blink) orelse {
+            const spawn = tab.spawnBenchmarkTab(allocator, term_cols, term_rows, g_appwindow_state.terminal_cursor_style, g_cursor_blink) orelse {
                 std.debug.print("Failed to spawn benchmark surface\n", .{});
                 return error.SpawnFailed;
             };
@@ -8619,7 +8611,7 @@ fn runMainLoop(self: *AppWindow) !void {
                     recipe_path,
                     term_cols,
                     term_rows,
-                    g_cursor_style,
+                    g_appwindow_state.terminal_cursor_style,
                     g_cursor_blink,
                 );
                 recipe_ai_failed = result.ai_failed;
@@ -8644,7 +8636,7 @@ fn runMainLoop(self: *AppWindow) !void {
                 allocator,
                 term_cols,
                 term_rows,
-                g_cursor_style,
+                g_appwindow_state.terminal_cursor_style,
                 g_cursor_blink,
             ));
 

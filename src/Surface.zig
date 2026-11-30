@@ -284,8 +284,37 @@ pub const VtHandler = struct {
             => value.mode == .synchronized_output,
             else => false,
         };
+        const screen_before = self.surface.terminal.screens.active_key;
         self.inner.vt(action, value);
-        if (action == .color_operation) self.replyToColorQueries(value);
+        switch (action) {
+            .cursor_style => {
+                const overridden = value != .default;
+                const cursor = &self.surface.terminal_cursor;
+                cursor.style_overrides.setPresent(screen_before, overridden);
+                cursor.blink_override = overridden;
+                if (!overridden) self.surface.applyTerminalCursorDefaultsLocked();
+            },
+            .full_reset => {
+                self.surface.terminal_cursor.style_overrides = .{};
+                self.surface.terminal_cursor.blink_override = false;
+                self.surface.applyTerminalCursorDefaultsLocked();
+            },
+            .set_mode, .reset_mode, .restore_mode => {
+                const cursor = &self.surface.terminal_cursor;
+                if (value.mode == .cursor_blinking) cursor.blink_override = true;
+
+                const screen_after = self.surface.terminal.screens.active_key;
+                // Ghostty copies the cursor on legacy screen switches and
+                // when entering mode 1049. Exiting 1049 keeps the primary shape.
+                if (screen_before != screen_after and
+                    (value.mode != .alt_screen_save_cursor_clear_enter or screen_after == .alternate))
+                {
+                    cursor.style_overrides.setPresent(screen_after, cursor.style_overrides.contains(screen_before));
+                }
+            },
+            .color_operation => self.replyToColorQueries(value),
+            else => {},
+        }
         const sync_after = self.surface.terminal.modes.get(.synchronized_output);
         if (sync_mode_touched or sync_before != sync_after) {
             self.surface.noteSynchronizedOutputMode(sync_after);
@@ -332,9 +361,41 @@ pub fn updateTerminalThemeColorsLocked(self: *Surface, theme: Config.Theme) void
     self.terminal_theme_colors = TerminalThemeColors.fromTheme(theme);
 }
 
+const TerminalCursor = struct {
+    default_style: ghostty_vt.CursorStyle = .block,
+    default_blink: bool = true,
+    style_overrides: std.EnumSet(ghostty_vt.ScreenSet.Key) = .{},
+    blink_override: bool = false,
+};
+
+/// Called under the render-state mutex, or before the surface is published.
+pub fn updateTerminalCursorDefaultsLocked(self: *Surface, style: Config.CursorStyle, blink: bool) void {
+    self.terminal_cursor.default_style = switch (style) {
+        .bar => .bar,
+        .block => .block,
+        .underline => .underline,
+        .block_hollow => .block_hollow,
+    };
+    self.terminal_cursor.default_blink = blink;
+    self.applyTerminalCursorDefaultsLocked();
+}
+
+fn applyTerminalCursorDefaultsLocked(self: *Surface) void {
+    const cursor = self.terminal_cursor;
+    for (std.enums.values(ghostty_vt.ScreenSet.Key)) |key| {
+        if (!cursor.style_overrides.contains(key)) {
+            if (self.terminal.screens.get(key)) |screen| {
+                screen.cursor.cursor_style = cursor.default_style;
+            }
+        }
+    }
+    if (!cursor.blink_override) self.terminal.modes.set(.cursor_blinking, cursor.default_blink);
+}
+
 allocator: std.mem.Allocator,
 terminal: ghostty_vt.Terminal,
 terminal_theme_colors: TerminalThemeColors,
+terminal_cursor: TerminalCursor = .{},
 pty: Pty,
 command: Command,
 selection: Selection,
@@ -600,14 +661,7 @@ pub fn init(
     };
     errdefer surface.terminal.deinit(allocator);
 
-    // Set cursor style/blink from config
-    surface.terminal.screens.active.cursor.cursor_style = switch (cursor_style) {
-        .bar => .bar,
-        .block => .block,
-        .underline => .underline,
-        .block_hollow => .block_hollow,
-    };
-    surface.terminal.modes.set(.cursor_blinking, cursor_blink);
+    surface.updateTerminalCursorDefaultsLocked(cursor_style, cursor_blink);
 
     // Open PTY, then ask the PTY backend to attach the child process.
     // Cleanup on any later failure is handled exclusively by errdefer; catch
@@ -825,13 +879,7 @@ pub fn initVirtual(
     };
     errdefer surface.terminal.deinit(allocator);
 
-    surface.terminal.screens.active.cursor.cursor_style = switch (cursor_style) {
-        .bar => .bar,
-        .block => .block,
-        .underline => .underline,
-        .block_hollow => .block_hollow,
-    };
-    surface.terminal.modes.set(.cursor_blinking, cursor_blink);
+    surface.updateTerminalCursorDefaultsLocked(cursor_style, cursor_blink);
 
     // Adopt the caller's virtual PTY; no child process is launched.
     surface.pty = pty;
@@ -2346,6 +2394,7 @@ fn vtResponseHarness(surface: *Surface) !void {
         .rows = 24,
     });
     surface.terminal_theme_colors = TerminalThemeColors.fromTheme(Config.Theme.default());
+    surface.terminal_cursor = .{};
     surface.mailbox = try termio.Mailbox.init();
     surface.vt_stream = surface.initVtStream();
     surface.io_state_mutex = .{};
@@ -2367,6 +2416,61 @@ fn expectPtyResponse(surface: *Surface, expected: []const u8) !void {
         .write_small => |*w| try std.testing.expectEqualStrings(expected, w.data[0..w.len]),
         else => return error.UnexpectedMessage,
     }
+}
+
+test "DECSCUSR restores the configured cursor while respecting explicit styles" {
+    var surface: Surface = undefined;
+    try vtResponseHarness(&surface);
+    defer vtResponseHarnessDeinit(&surface);
+    surface.updateTerminalCursorDefaultsLocked(.bar, true);
+    try std.testing.expectEqual(.bar, surface.terminal.screens.active.cursor.cursor_style);
+
+    // Codex requests the user shape for its standard composer. The reset
+    // can arrive across PTY reads and must not change cursor visibility.
+    surface.vt_stream.nextSlice("\x1b[?25l\x1b[0");
+    surface.vt_stream.nextSlice(" q");
+    try std.testing.expectEqual(.bar, surface.terminal.screens.active.cursor.cursor_style);
+    try std.testing.expect(surface.terminal.modes.get(.cursor_blinking));
+    try std.testing.expect(!surface.terminal.modes.get(.cursor_visible));
+
+    surface.vt_stream.nextSlice("\x1b[2 q");
+    try std.testing.expectEqual(.block, surface.terminal.screens.active.cursor.cursor_style);
+    try std.testing.expect(!surface.terminal.modes.get(.cursor_blinking));
+
+    surface.updateTerminalCursorDefaultsLocked(.underline, true);
+    try std.testing.expectEqual(.block, surface.terminal.screens.active.cursor.cursor_style);
+    try std.testing.expect(!surface.terminal.modes.get(.cursor_blinking));
+
+    surface.vt_stream.nextSlice("\x1b[ q");
+    try std.testing.expectEqual(.underline, surface.terminal.screens.active.cursor.cursor_style);
+    try std.testing.expect(surface.terminal.modes.get(.cursor_blinking));
+    surface.updateTerminalCursorDefaultsLocked(.bar, false);
+    try std.testing.expectEqual(.bar, surface.terminal.screens.active.cursor.cursor_style);
+    try std.testing.expect(!surface.terminal.modes.get(.cursor_blinking));
+
+    surface.vt_stream.nextSlice("\x1b[3 q\x1bc");
+    try std.testing.expectEqual(.bar, surface.terminal.screens.active.cursor.cursor_style);
+    try std.testing.expect(!surface.terminal.modes.get(.cursor_blinking));
+    try std.testing.expect(surface.terminal.modes.get(.cursor_visible));
+}
+
+test "alternate screen cursor overrides follow the VT cursor copy rules" {
+    var surface: Surface = undefined;
+    try vtResponseHarness(&surface);
+    defer vtResponseHarnessDeinit(&surface);
+    surface.updateTerminalCursorDefaultsLocked(.bar, true);
+
+    surface.vt_stream.nextSlice("\x1b[?1049h\x1b[2 q");
+    surface.updateTerminalCursorDefaultsLocked(.underline, true);
+    try std.testing.expectEqual(.block, surface.terminal.screens.active.cursor.cursor_style);
+    surface.vt_stream.nextSlice("\x1b[?1049l");
+    try std.testing.expectEqual(.underline, surface.terminal.screens.active.cursor.cursor_style);
+
+    surface.vt_stream.nextSlice("\x1b[?47h\x1b[6 q\x1b[?47l");
+    surface.updateTerminalCursorDefaultsLocked(.block_hollow, true);
+    try std.testing.expectEqual(.bar, surface.terminal.screens.active.cursor.cursor_style);
+    surface.vt_stream.nextSlice("\x1b[0 q");
+    try std.testing.expectEqual(.block_hollow, surface.terminal.screens.active.cursor.cursor_style);
 }
 
 test "kitty keyboard query is answered back to the PTY (issue #302)" {

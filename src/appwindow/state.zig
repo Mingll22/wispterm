@@ -9,6 +9,7 @@ pub const RemoteAiInputSink = remote_state.AiInputSink;
 pub const State = struct {
     window: WindowState = .{},
     remote: RemoteState = .{},
+    terminal_cursor_style: @import("../config.zig").CursorStyle = .block,
     ssh_latency: @import("../ssh/latency.zig").Monitor = .{},
     ai_stream: @import("ai_stream_gate.zig").State = .{},
 };

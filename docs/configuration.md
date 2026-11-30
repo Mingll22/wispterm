@@ -61,7 +61,7 @@ feishu-app-secret = your-app-secret
 | `font-family`               | `JetBrains Mono`| Font family name (the embedded JetBrains Mono is used when it is not installed)                                                                                                                                         |
 | `font-style`                | `regular`  | Font weight: `thin`, `extra-light`, `light`, `regular`, `medium`, `semi-bold`, `bold`, `extra-bold`, `black`                                                                                                            |
 | `font-size`                 | `13`       | Font size in points                                                                                                                                                                                                     |
-| `cursor-style`              | `block`    | Cursor shape: `block`, `bar`, `underline`, `block_hollow`                                                                                                                                                               |
+| `cursor-style`              | `block`    | Default cursor shape: `block`, `bar`, `underline`, `block_hollow`                                                                                                                                                               |
 | `cursor-style-blink`        | `true`     | Enable cursor blinking                                                                                                                                                                                                  |
 | `theme`                     | *(none)*   | Theme name or absolute path (453 Ghostty themes built-in)                                                                                                                                                               |
 | `custom-shader`             | *(none)*   | Path to a GLSL post-processing shader                                                                                                                                                                                   |
@@ -207,6 +207,18 @@ unknown greeting, or a missing key simply closes the socket without a reply.
   ignored on both sides.
 * **Concurrency.** Any number of phones may hold `WISP1` and `WISP2`
   connections at the same time; each receives every message.
+
+## Terminal cursor
+
+`cursor-style` applies when a terminal opens and when a program requests the
+user's default cursor (DECSCUSR, `CSI 0 SP q` or `CSI SP q`). Programs can
+request a different shape while they are running. Saving a new default
+updates cursors using the default immediately. Explicit application shapes
+stay active until the program restores the default or resets the terminal.
+
+The [pinned Ghostty desktop stream handler](https://github.com/ghostty-org/ghostty/blob/4dcb09ada0c0909717d92547623b26eafa50ca8a/src/termio/stream_handler.zig#L873-L920)
+also restores the configured shape and blink mode for DECSCUSR 0 and handles
+explicit styles separately.
 
 ## Settings page
 
