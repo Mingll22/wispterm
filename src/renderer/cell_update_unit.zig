@@ -65,3 +65,32 @@ test "updateTerminalCellsForSurface: new terminal output rebuilds" {
     try std.testing.expect(cell_renderer.updateTerminalCellsForSurface(&rend, &surface.terminal, true));
     try std.testing.expect(!cell_renderer.updateTerminalCellsForSurface(&rend, &surface.terminal, true));
 }
+
+test "terminal snapshots honor SGR faint and normal intensity" {
+    const allocator = std.testing.allocator;
+    var surface: Surface = undefined;
+    try initTestSurface(&surface, allocator);
+    defer surface.terminal.deinit(allocator);
+
+    var rend = Renderer.init(&surface);
+    defer rend.deinit();
+    cell_renderer.g_current_render_surface = &surface;
+    defer cell_renderer.g_current_render_surface = null;
+
+    var handler = surface.terminal.vtHandler();
+    defer handler.deinit();
+    var stream = ghostty_vt.Stream(@TypeOf(handler)).initAlloc(allocator, handler);
+    defer stream.deinit();
+    stream.nextSlice("\x1b[38;2;205;129;65;48;2;41;51;61mA\x1b[2mB\x1b[22mC\x1b[2;7mD");
+
+    try std.testing.expect(cell_renderer.updateTerminalCellsForSurface(&rend, &surface.terminal, true));
+    const normal_fg: [3]f32 = .{ 205.0 / 255.0, 129.0 / 255.0, 65.0 / 255.0 };
+    const faint_fg: [3]f32 = .{ 102.0 / 255.0, 64.0 / 255.0, 32.0 / 255.0 };
+    const bg: [3]f32 = .{ 41.0 / 255.0, 51.0 / 255.0, 61.0 / 255.0 };
+    try std.testing.expectEqual(normal_fg, rend.snap.items[0].fg);
+    try std.testing.expectEqual(faint_fg, rend.snap.items[1].fg);
+    try std.testing.expectEqual(@as(?[3]f32, bg), rend.snap.items[1].bg);
+    try std.testing.expectEqual(normal_fg, rend.snap.items[2].fg);
+    try std.testing.expectEqual(bg, rend.snap.items[3].fg);
+    try std.testing.expectEqual(@as(?[3]f32, faint_fg), rend.snap.items[3].bg);
+}

@@ -733,6 +733,13 @@ fn snapshotCells(rend: *Renderer, terminal: *ghostty_vt.Terminal, snapshot_all: 
                         @as(f32, @floatFromInt(rgb.b)) / 255.0,
                     },
                 }
+                if (style.flags.faint) {
+                    // Windows Terminal halves each 8-bit foreground channel
+                    // before reverse video swaps the colors.
+                    for (&fg_color) |*channel| {
+                        channel.* = @floor(channel.* * 255.0 / 2.0) / 255.0;
+                    }
+                }
                 switch (style.bg_color) {
                     .none => {},
                     .palette => |idx| bg_color = font.indexToRgb(idx),
