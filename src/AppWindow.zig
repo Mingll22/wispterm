@@ -180,8 +180,9 @@ app: *App,
 native_handle_bits: std.atomic.Value(usize) = .init(0),
 force_close_requested: std.atomic.Value(bool) = .init(false),
 pi_shutdown: pi_shutdown_state.Coordinator = .{},
-// Recipe staged for this window by App.requestNewWindowWithRecipe; consumed
-// once by the startup branch in runMainLoop.
+initial_cwd_buf: platform_pty_command.CwdBuffer = undefined,
+initial_cwd_len: usize = 0,
+// Recipe staged for this window by App.requestNewWindowWithRecipe.
 initial_recipe_path: [std.fs.max_path_bytes]u8 = undefined,
 initial_recipe_path_len: usize = 0,
 
@@ -352,15 +353,11 @@ pub fn init(allocator: std.mem.Allocator, app: *App) !AppWindow {
     gpu.background_opacity = app.background_opacity;
     tab.g_forced_title = app.title;
 
-    // Get initial CWD for this window (if any) - copy into thread-local buffer
-    g_initial_cwd_len = app.takeInitialCwd(&g_initial_cwd_buf);
-
     var window = AppWindow{
         .allocator = allocator,
         .app = app,
     };
-    // Get the staged recipe path for this window (if any). Stored on the
-    // struct, not a threadlocal, so the source-guard global count is untouched.
+    window.initial_cwd_len = app.takeInitialCwd(&window.initial_cwd_buf);
     window.initial_recipe_path_len = app.takeInitialRecipePath(&window.initial_recipe_path);
     return window;
 }
@@ -1555,15 +1552,6 @@ fn loopInjector(session_id: []const u8, prompt: []const u8) ai_loop_store.Inject
     }
     return .closed;
 }
-
-// Initial CWD for this window (used when spawning the first tab)
-threadlocal var g_initial_cwd_buf: platform_pty_command.CwdBuffer = undefined;
-threadlocal var g_initial_cwd_len: usize = 0;
-
-// Tracks whether session restore has been attempted this process. We only
-// try to restore tabs from session.json once — for the first window. New
-// windows spawned via the new-window keybind still get a fresh default tab.
-var g_session_restore_attempted: std.atomic.Value(bool) = .init(false);
 
 // Stored config values for deferred initialization
 threadlocal var g_requested_font: []const u8 = "";
@@ -3363,6 +3351,7 @@ pub fn spawnResumeTerminal(target: ai_history_source.Target, meta: ai_history_ty
             const command = platform_pty_command.wslShellCommand(command_buf[0..], user_shell_cmd) orelse return showAiHistoryResumeToast("Cannot resume: command is too long");
             if (spawnTabWithCommandUtf8ReturningSurface(command)) |surface| {
                 surface.agent_screen.seed(screen_detect.appForProvider(meta.provider));
+                if (meta.resume_kind == .codex_resume) surface.rememberCodexSession(.{ .id = meta.session_id }, meta.project_dir);
                 return true;
             }
             return showAiHistoryResumeToast("Cannot resume: failed to open resume tab");
@@ -8205,6 +8194,7 @@ fn runMainLoop(self: *AppWindow) !void {
     const restore_saved_size = init_x == null or init_y == null;
     var saved_fb_w: ?i32 = null;
     var saved_fb_h: ?i32 = null;
+    var saved_maximized = false;
     {
         const saved_state = loadWindowState(allocator);
         if (saved_state) |s| {
@@ -8218,16 +8208,19 @@ fn runMainLoop(self: *AppWindow) !void {
             if (restore_saved_size) {
                 saved_fb_w = s.width;
                 saved_fb_h = s.height;
+                saved_maximized = s.maximized;
             }
         }
     }
+    const restore_maximized = saved_maximized and self.app.restore_tabs_on_startup and
+        !self.app.startup_cwd_override and self.initial_recipe_path_len == 0 and !g_quake_mode;
     var backend_window = window_backend.create(allocator, .{
         .width = 800,
         .height = 600,
         .title = "WispTerm",
         .x = init_x,
         .y = init_y,
-        .maximize = g_start_maximize and !g_start_fullscreen, // Don't maximize if going fullscreen
+        .maximize = (g_start_maximize or restore_maximized) and !g_start_fullscreen, // Don't maximize if going fullscreen
     }) catch |err| {
         std.debug.print("Failed to create platform window: {}\n", .{err});
         return err;
@@ -8512,11 +8505,7 @@ fn runMainLoop(self: *AppWindow) !void {
     // No resize will be needed because term_cols/term_rows match
     // what setScreenSize will compute from the window size.
     {
-        const initial_cwd: platform_pty_command.Cwd = if (g_initial_cwd_len > 0)
-            @ptrCast(&g_initial_cwd_buf)
-        else
-            null;
-        g_initial_cwd_len = 0; // Clear after use
+        const initial_cwd: platform_pty_command.Cwd = if (self.initial_cwd_len > 0) @ptrCast(&self.initial_cwd_buf) else null;
 
         if (bench_driver.isEnabled()) {
             // In-app GPU benchmark: spawn a no-shell virtual surface and hand
@@ -8565,14 +8554,13 @@ fn runMainLoop(self: *AppWindow) !void {
             // Try to restore the previous session, but only:
             //   - once per process (first window only),
             //   - if config.restore-tabs-on-startup is true,
-            //   - if no CWD override was provided (CLI/spawn),
+            //   - if no CWD override was provided on the command line,
             //   - if no recipe was staged for this window.
             // TODO: also detect --command CLI override once a structured CLI
             // arg parser exists (today CLI args are merged into Config keys
             // and there is no positional/--command flag).
-            const restore_once = !g_session_restore_attempted.swap(true, .seq_cst);
-            const restore_enabled = if (g_app) |app| app.restore_tabs_on_startup else false;
-            const should_try_restore = restore_once and restore_enabled and initial_cwd == null and !recipe_staged;
+            const restore_once = !self.app.startup_window_claimed.swap(true, .acq_rel);
+            const should_try_restore = restore_once and self.app.restore_tabs_on_startup and !self.app.startup_cwd_override and !recipe_staged;
             const restored = recipe_restored or (should_try_restore and tab.restoreSessionFromFile(
                 allocator,
                 term_cols,
@@ -9307,11 +9295,11 @@ fn runMainLoop(self: *AppWindow) !void {
             const is_maximized = window_backend.isMaximized(w);
             if (!is_maximized and !window_backend.isFullscreen(w)) {
                 const fb = window_backend.framebufferSize(w);
-                saveWindowGeometry(allocator, rect.left, rect.top, fb.width, fb.height);
+                saveWindowGeometry(allocator, rect.left, rect.top, fb.width, fb.height, false);
             } else {
                 // Save the last known windowed position; preserve the remembered
                 // windowed size (null leaves the saved width/height untouched).
-                saveWindowGeometry(allocator, platform_window_state.g_windowed_x, platform_window_state.g_windowed_y, null, null);
+                saveWindowGeometry(allocator, platform_window_state.g_windowed_x, platform_window_state.g_windowed_y, null, null, is_maximized);
             }
         }
     }

@@ -472,12 +472,36 @@ pub fn tabCommandForKind(kind_raw: []const u8, command_raw: ?[]const u8, current
     return try impl.tabCommandForKind(kind, current_shell);
 }
 
+pub fn wslCwdForCommand(allocator: std.mem.Allocator, command: CommandLine) !?[]const u8 {
+    if (comptime backendForOs(builtin.os.tag) != .windows) return null;
+    return impl.wslOption(allocator, command, "--cd", "--cd");
+}
+
+pub fn wslDistroForCommand(allocator: std.mem.Allocator, command: ?CommandLine) !?[]const u8 {
+    if (comptime backendForOs(builtin.os.tag) != .windows) return null;
+    if (command) |cmd| {
+        if (try impl.wslOption(allocator, cmd, "-d", "--distribution")) |distro| return distro;
+    }
+    var buf: [256]u8 = undefined;
+    return if (wslDefaultDistroName(&buf)) |name| try allocator.dupe(u8, name) else null;
+}
+
 pub fn wslInteractiveCommand(buf: []u8, cwd: ?[]const u8) ?[]const u8 {
-    return impl.wslInteractiveCommand(buf, cwd);
+    return wslInteractiveCommandForDistro(buf, cwd, null);
+}
+
+pub fn wslInteractiveCommandForDistro(buf: []u8, cwd: ?[]const u8, distro: ?[]const u8) ?[]const u8 {
+    if (comptime backendForOs(builtin.os.tag) != .windows) return null;
+    return impl.wslInteractiveCommandForDistro(buf, cwd, distro);
 }
 
 pub fn wslShellCommand(buf: []u8, command: []const u8) ?[]const u8 {
-    return impl.wslShellCommand(buf, command);
+    return wslShellCommandForDistro(buf, command, null);
+}
+
+pub fn wslShellCommandForDistro(buf: []u8, command: []const u8, distro: ?[]const u8) ?[]const u8 {
+    if (comptime backendForOs(builtin.os.tag) != .windows) return null;
+    return impl.wslShellCommandForDistro(buf, command, distro);
 }
 
 pub fn wslExecArgv(command: []const u8) [5][]const u8 {

@@ -78,6 +78,8 @@ pub const SurfaceSnap = union(enum) {
         /// Absent in older snapshots and for ordinary shells.
         pi_session_path: ?[]const u8 = null,
         pi_launch_kind: PiLaunchKind = .local,
+        wsl_distro: ?[]const u8 = null,
+        codex_session: ?@import("terminal_agents/sessions/codex_restore.zig").Snapshot = null,
     };
 
     pub const SshSnap = struct {

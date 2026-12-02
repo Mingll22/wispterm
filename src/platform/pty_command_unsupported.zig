@@ -247,18 +247,6 @@ pub fn wslDefaultDistroName(out: []u8) ?[]const u8 {
     return null;
 }
 
-pub fn wslInteractiveCommand(buf: []u8, cwd: ?[]const u8) ?[]const u8 {
-    _ = buf;
-    _ = cwd;
-    return null;
-}
-
-pub fn wslShellCommand(buf: []u8, command: []const u8) ?[]const u8 {
-    _ = buf;
-    _ = command;
-    return null;
-}
-
 pub fn wslExecArgv(command: []const u8) [5][]const u8 {
     return .{ "sh", "-lc", command, "", "" };
 }

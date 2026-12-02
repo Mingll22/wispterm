@@ -16,6 +16,7 @@ pub const WindowState = struct {
     y: i32,
     width: ?i32 = null,
     height: ?i32 = null,
+    maximized: bool = false,
 };
 
 /// Saved quake-mode drop-down outer frame (screen coords). All fields required —
@@ -78,7 +79,7 @@ pub fn loadWindowState(allocator: std.mem.Allocator) ?WindowState {
         return null;
     }
 
-    var result = WindowState{ .x = x, .y = y };
+    var result = WindowState{ .x = x, .y = y, .maximized = state.maximized };
     if (state.width) |w| {
         if (state.height) |h| {
             if (codec.sizeIsValid(w, h)) {
@@ -93,9 +94,11 @@ pub fn loadWindowState(allocator: std.mem.Allocator) ?WindowState {
 /// Save window geometry (read-modify-write to preserve the onboarding flag).
 /// `width`/`height` are framebuffer pixels; pass null to preserve the last saved
 /// size (e.g. when saving while maximized/fullscreen).
-pub fn saveWindowGeometry(allocator: std.mem.Allocator, x: i32, y: i32, width: ?i32, height: ?i32) void {
+pub fn saveWindowGeometry(allocator: std.mem.Allocator, x: i32, y: i32, width: ?i32, height: ?i32, maximized: bool) void {
     const current = loadPersisted(allocator);
-    savePersisted(allocator, codec.mergeGeometry(current, x, y, width, height));
+    var next = codec.mergeGeometry(current, x, y, width, height);
+    next.maximized = maximized;
+    savePersisted(allocator, next);
 }
 
 /// Load the saved quake drop-down frame. Returns null unless all four fields are

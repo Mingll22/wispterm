@@ -143,6 +143,8 @@ console_host_preference: console_host_policy.Preference,
 
 // Session persistence
 restore_tabs_on_startup: bool,
+startup_cwd_override: bool,
+startup_window_claimed: std.atomic.Value(bool) = .init(false),
 
 // Update check state
 auto_update_check: bool,
@@ -344,6 +346,7 @@ pub fn init(allocator: std.mem.Allocator, cfg: Config) !App {
         .ai_distill_suggest = cfg.@"ai-distill-suggest",
         .console_host_preference = cfg.@"windows-conpty",
         .restore_tabs_on_startup = cfg.@"restore-tabs-on-startup",
+        .startup_cwd_override = cfg.startup_cwd_override,
         .auto_update_check = autoUpdateChecks(&cfg),
         .auto_update_download = cfg.@"auto-update" == .download,
         .update_inplace = update_inplace_mod.Controller.init(allocator, window_backend.postWakeup),

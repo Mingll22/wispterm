@@ -16,6 +16,7 @@ const remote_workspace = @import("../remote_workspace.zig");
 const remote_control = @import("../remote_terminal_control.zig");
 const remote_tab = @import("remote_tab_control.zig");
 const session_persist = @import("../session_persist.zig");
+const codex_restore = @import("../terminal_agents/sessions/codex_restore.zig");
 const recipe_store = @import("../recipe/store.zig");
 const ai_chat = @import("../assistant/conversation/session.zig");
 const ai_history_session = @import("../terminal_agents/sessions/session.zig");
@@ -528,8 +529,11 @@ fn splitWslCommand(
     allocator: std.mem.Allocator,
     surface: *const Surface,
 ) ?platform_pty_command.OwnedCommandLine {
+    const distro = surface.wslDistro(allocator) catch return null;
+    defer if (distro) |name| allocator.free(name);
     var command_buf: [1024]u8 = undefined;
-    const command = platform_pty_command.wslInteractiveCommand(command_buf[0..], surface.getCwd()) orelse return null;
+    const cwd = surface.getCwd() orelse surface.getInitialCwd();
+    const command = platform_pty_command.wslInteractiveCommandForDistro(&command_buf, cwd, distro) orelse return null;
     return platform_pty_command.allocCommandLineFromUtf8(allocator, command) catch null;
 }
 
@@ -2035,11 +2039,18 @@ pub fn piGracefulShutdownComplete() bool {
     return capable > 0;
 }
 
-fn snapshotSurface(arena: std.mem.Allocator, surface: *const Surface) !session_persist.SurfaceSnap {
+fn snapshotSurface(arena: std.mem.Allocator, surface: *Surface) !session_persist.SurfaceSnap {
+    surface.render_state.mutex.lock();
+    defer surface.render_state.mutex.unlock();
     return switch (surface.surfaceKind()) {
         .local_shell => .{ .local_shell = .{
             .cwd = try snapshotOptionalCwd(arena, surface.getCwd() orelse surface.getInitialCwd()),
             .command = null,
+            .wsl_distro = try surface.wslDistro(arena),
+            .codex_session = if (surface.launchKind() == .wsl and !surface.isExited())
+                if (surface.codex_session) |session| try session.snapshot(arena) else null
+            else
+                null,
             .pi_session_path = if (surface.piSessionPath()) |p| try arena.dupe(u8, p) else null,
             .pi_launch_kind = switch (surface.launchKind()) {
                 .wsl => .wsl,
@@ -2141,6 +2152,16 @@ fn surfaceFromSnapImpl(
 
     switch (snap.*) {
         .local_shell => |sh| {
+            if (sh.pi_launch_kind == .wsl) {
+                const surface = try restoreWslSurface(gpa, sh, cols, rows, cursor_style, cursor_blink);
+                surface.attachRemoteHub(g_remote_hub);
+                if (sh.pi_session_path) |pi_path| {
+                    if (session_persist.shouldRestorePiSession(pi_path, .wsl)) {
+                        _ = surface.queuePiSessionResume(pi_path);
+                    }
+                }
+                return surface;
+            }
             // Native process launch copies cwd during Surface.init, so freeing
             // this owned platform string after init is safe.
             var cwd_owned: ?platform_pty_command.OwnedCwd = null;
@@ -2150,15 +2171,7 @@ fn surfaceFromSnapImpl(
                 break :blk platform_pty_command.cwdFromOwned(cwd_owned.?);
             } else null;
 
-            const surface = if (sh.pi_launch_kind == .wsl) blk: {
-                var wsl_buf: [512]u8 = undefined;
-                const wsl_text = platform_pty_command.wslInteractiveCommand(&wsl_buf, sh.cwd) orelse return error.CommandTooLong;
-                const owned = try platform_pty_command.allocCommandLineFromUtf8(gpa, wsl_text);
-                defer platform_pty_command.freeCommandLine(gpa, owned);
-                break :blk try Surface.init(gpa, cols, rows, platform_pty_command.commandLineFromOwned(owned), g_scrollback_limit, cursor_style, cursor_blink, null, g_ssh_terminal_capabilities);
-            } else blk: {
-                break :blk try Surface.init(gpa, cols, rows, getShellCmd(), g_scrollback_limit, cursor_style, cursor_blink, cwd_w, g_ssh_terminal_capabilities);
-            };
+            const surface = try Surface.init(gpa, cols, rows, getShellCmd(), g_scrollback_limit, cursor_style, cursor_blink, cwd_w, g_ssh_terminal_capabilities);
             surface.attachRemoteHub(g_remote_hub);
             if (sh.pi_session_path) |pi_path| {
                 if (session_persist.shouldRestorePiSession(pi_path, sh.pi_launch_kind)) {
@@ -2194,6 +2207,29 @@ fn surfaceFromSnapImpl(
             return surface;
         },
     }
+}
+
+fn restoreWslSurface(gpa: std.mem.Allocator, sh: session_persist.SurfaceSnap.LocalShellSnap, cols: u16, rows: u16, cursor_style: CursorStyle, cursor_blink: bool) !*Surface {
+    const configured_shell = getShellCmd();
+    const legacy_distro = if (sh.wsl_distro == null and platform_pty_command.launchKindForCommand(configured_shell) == .wsl)
+        try platform_pty_command.wslDistroForCommand(gpa, configured_shell)
+    else
+        null;
+    defer if (legacy_distro) |distro| gpa.free(distro);
+    const distro = sh.wsl_distro orelse legacy_distro;
+    const cwd = sh.cwd orelse "";
+    var wsl_buf: [8192]u8 = undefined;
+    var startup_buf: [6144]u8 = undefined;
+    const startup = if (sh.pi_session_path == null and sh.codex_session != null) blk: {
+        const snap = sh.codex_session.?;
+        const session = codex_restore.Session.init(snap) orelse break :blk null;
+        const command = session.posixStartup(cwd, &startup_buf) catch break :blk null;
+        break :blk platform_pty_command.wslShellCommandForDistro(&wsl_buf, command, distro);
+    } else null;
+    const command = startup orelse platform_pty_command.wslInteractiveCommandForDistro(&wsl_buf, sh.cwd, distro) orelse return error.CommandTooLong;
+    const owned = try platform_pty_command.allocCommandLineFromUtf8(gpa, command);
+    defer platform_pty_command.freeCommandLine(gpa, owned);
+    return Surface.init(gpa, cols, rows, platform_pty_command.commandLineFromOwned(owned), g_scrollback_limit, cursor_style, cursor_blink, null, g_ssh_terminal_capabilities);
 }
 
 /// Where a restored preview pane reads from. SSH previews get their endpoint
@@ -2774,6 +2810,7 @@ test "tab: snapshot keeps legacy launch labels and explicitly cleared tab titles
     const allocator = std.testing.allocator;
 
     var surface: Surface = undefined;
+    surface.render_state.mutex = .{};
     surface.ref_count = 1;
     surface.launch_kind = .local;
     surface.agent_detection = .{};
@@ -2851,6 +2888,7 @@ test "tab: snapshotTab does not use local launch cwd as ssh remote cwd" {
     defer arena.deinit();
 
     var surface: Surface = undefined;
+    surface.render_state.mutex = .{};
     surface.ref_count = 1;
     surface.agent_detection = .{};
     surface.agent_session_path_len = 0;
@@ -2891,6 +2929,7 @@ test "tab: snapshotTab persists ssh cwd only when remote cwd is known" {
     defer arena.deinit();
 
     var surface: Surface = undefined;
+    surface.render_state.mutex = .{};
     surface.ref_count = 1;
     surface.agent_detection = .{};
     surface.agent_session_path_len = 0;

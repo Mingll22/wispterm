@@ -503,6 +503,7 @@ test {
     _ = @import("tools/skill_draft.zig");
     _ = @import("text_wrap.zig");
     _ = @import("terminal_agents/sessions/resume.zig");
+    _ = @import("terminal_agents/sessions/codex_restore.zig");
     _ = @import("terminal_agents/sessions/session.zig");
     _ = @import("browser/url.zig");
     _ = @import("text_search.zig");
