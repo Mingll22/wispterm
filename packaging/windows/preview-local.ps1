@@ -92,21 +92,27 @@ try {
     }
 
     if (!$preview -or $preview.HasExited) {
+        . (Join-Path $PSScriptRoot 'preview-profile.ps1')
         if (Test-Path -LiteralPath $bin) { Remove-Item -LiteralPath $bin -Recurse -Force }
         $configDir = Join-Path $data 'wispterm'
-        New-Item -ItemType Directory -Path $configDir -Force | Out-Null
         $config = Join-Path $configDir 'config'
         if (!(Test-Path -LiteralPath $config)) {
-            Set-Content -LiteralPath $config -Encoding ASCII -Value 'auto-update = off'
+            $installedProfile = Join-Path $env:APPDATA 'wispterm'
+            $installedConfig = Join-Path $installedProfile 'config'
+            if ($installedExe) {
+                $portable = Join-Path (Split-Path -Parent $installedExe) 'wispterm.conf'
+                if (Test-Path -LiteralPath $portable -PathType Leaf) { $installedConfig = $portable }
+            }
+            Initialize-PreviewProfile $installedProfile $installedConfig $configDir
         }
         Copy-Item -LiteralPath (Split-Path -Parent $Executable) -Destination $bin -Recurse
         $copiedExe = Join-Path $bin (Split-Path -Leaf $Executable)
+        Set-PreviewIcon $Executable $copiedExe
         Rename-Item -LiteralPath $copiedExe -NewName (Split-Path -Leaf $previewExe)
-        Set-PreviewIcon $Executable $previewExe
         $previousAppData = $env:APPDATA
         try {
             $env:APPDATA = $data
-            $previewId = [WispTermPreviewWindows]::StartMinimized($previewExe, $label, $bin)
+            $previewId = [WispTermPreviewWindows]::StartMinimized($previewExe, $config, $bin)
             $preview = Get-Process -Id $previewId
         } finally { $env:APPDATA = $previousAppData }
         @{
@@ -114,6 +120,7 @@ try {
             Executable = $previewExe
             Source = $Executable
         } | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8
+        Set-PreviewSavedWindowSize $preview (Join-Path $configDir 'state')
     }
     Write-Host "$label (PID $($preview.Id))"
     Write-Host $previewExe

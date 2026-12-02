@@ -65,7 +65,9 @@ and the [roadmap](ROADMAP.md).
   mobile behavior.
 - Provide an isolated, usable preview for every completed feature or behavior
   change. Use the documented desktop launcher for the distinct Windows
-  taskbar icon. Keep the preview available for the user's review.
+  taskbar icon and initialize it from the installed terminal's settings,
+  theme, window state and saved workspace. Use the same session content for
+  rendering comparisons whenever available. Keep the preview open for review.
 - Merge a WispTerm PR only after the user explicitly approves that merge.
   After it merges, close only the preview for that PR.
 - Run automated commands, builds and tests in the background. Launch desktop

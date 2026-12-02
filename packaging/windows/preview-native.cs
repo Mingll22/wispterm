@@ -57,13 +57,13 @@ public static class WispTermPreviewWindows
     [DllImport("kernel32.dll")]
     private static extern bool CloseHandle(IntPtr handle);
 
-    public static uint StartMinimized(string executable, string title, string directory)
+    public static uint StartMinimized(string executable, string config, string directory)
     {
         var start = new StartupInfo();
         start.Size = (uint)Marshal.SizeOf(typeof(StartupInfo));
         start.Flags = 1;      // STARTF_USESHOWWINDOW
         start.ShowWindow = 7; // SW_SHOWMINNOACTIVE
-        var command = new StringBuilder("\"" + executable + "\" --title \"" + title + "\"");
+        var command = new StringBuilder("\"" + executable + "\" --config \"" + config + "\"");
         ProcessInfo info;
         const uint NoConsole = 0x08000000; // CREATE_NO_WINDOW
         if (!CreateProcess(executable, command, IntPtr.Zero, IntPtr.Zero, false,
@@ -73,6 +73,56 @@ public static class WispTermPreviewWindows
         CloseHandle(info.Thread);
         CloseHandle(info.Process);
         return info.ProcessId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPlacement
+    {
+        public uint Length, Flags, ShowCommand;
+        public int MinX, MinY, MaxX, MaxY, Left, Top, Right, Bottom;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetWindowPlacement(IntPtr hwnd, ref WindowPlacement placement);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPlacement(IntPtr hwnd, ref WindowPlacement placement);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+    public static void ApplySavedSize(IntPtr window, int width, int height)
+    {
+        var oldContext = SetThreadDpiAwarenessContext(new IntPtr(-4)); // per-monitor DPI-aware v2
+        try
+        {
+            if (IsIconic(window))
+            {
+                var placement = new WindowPlacement();
+                placement.Length = (uint)Marshal.SizeOf(typeof(WindowPlacement));
+                if (!GetWindowPlacement(window, ref placement)) throw new Win32Exception();
+                placement.Right = placement.Left + width;
+                placement.Bottom = placement.Top + height;
+                placement.ShowCommand = 7; // SW_SHOWMINNOACTIVE
+                if (!SetWindowPlacement(window, ref placement)) throw new Win32Exception();
+            }
+            else
+            {
+                const uint KeepPositionAndFocus = 0x16; // NOMOVE | NOZORDER | NOACTIVATE
+                if (!SetWindowPos(window, IntPtr.Zero, 0, 0, width, height, KeepPositionAndFocus))
+                    throw new Win32Exception();
+            }
+        }
+        finally
+        {
+            if (oldContext != IntPtr.Zero) SetThreadDpiAwarenessContext(oldContext);
+        }
     }
 
     public static void Apply(string executable, byte[] png, byte size)

@@ -601,11 +601,22 @@ preview like this:
 ```
 
 The script uses separate app data and gives the preview window an orange-marked
-Windows taskbar icon. It automatically prepares a separate preview executable
-with that icon. It starts minimized without taking keyboard focus. Tell the
+Windows taskbar icon. The first launch uses the installed profile's settings and
+copies its custom themes, window state and saved tab and split layout. Reopened
+panes use fresh shells in their saved local directories. The installed config is
+read as an include and Settings edits go to the preview profile. Local preview
+files can reopen from the layout. Saved commands, agent sessions and remote
+connections stay with the installed workspace. The window starts minimized
+without taking keyboard focus. Tell the
 user its preview name so they can open it from the taskbar. Run build commands
 and automated checks in the background without activating other windows.
 For browser previews, keep the task's service available until merge, then stop it.
+
+For a rendering comparison, use the same saved session content when available.
+Record the font, size, scaling and terminal column count of each window. Use
+the same input stream when investigating a style or a wrap difference, since
+a full-screen program can emit different text for different terminal widths
+or capabilities.
 
 After each approved PR merges into this fork's `dev`, run this from Windows PowerShell
 with Git, the pinned Zig version and the Windows SDK packaging tools:
