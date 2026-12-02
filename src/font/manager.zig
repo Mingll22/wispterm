@@ -500,13 +500,21 @@ fn fallbackScaleFactor(primary: freetype.Face, fallback: freetype.Face) f64 {
     const primary_metrics = measureFaceMetrics(primary);
     const fallback_metrics = measureFaceMetrics(fallback);
     const fallback_has_ideograph = (fallback.getCharIndex(0x6C34) orelse 0) != 0;
-    return fallback_cache.sizeAdjustRatio(
+    const scale = fallback_cache.sizeAdjustRatio(
         primary_metrics.ic_width,
         primary_metrics.ex_height,
         fallback_metrics.ic_width,
         fallback_metrics.ex_height,
         fallback_has_ideograph,
     );
+
+    // A Latin-only primary estimates ideograph width from its cell metrics.
+    // On Windows, keep that estimate from enlarging CJK past its requested
+    // point size. Enlarging changes TrueType grid fitting at common DPIs.
+    if (builtin.os.tag == .windows and fallback_has_ideograph and primary.getCharIndex(0x6C34) == null) {
+        return @min(scale, 1.0);
+    }
+    return scale;
 }
 
 fn glyphTargetForCodepoint(codepoint: u32) freetype.LoadFlags.Target {
