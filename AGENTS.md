@@ -63,9 +63,11 @@ and the [roadmap](ROADMAP.md).
   wire protocol and development checks. The Ghostty comparison is waived for
   `remote/`. Follow the existing Remote architecture and the agreed Web and
   mobile behavior.
-- For functional changes, provide an isolated, usable preview before merge.
-  Use the documented desktop preview launcher for the distinct Windows
-  taskbar icon. Keep the preview running until its PR merges, then close it.
+- Provide an isolated, usable preview for every completed feature or behavior
+  change. Use the documented desktop launcher for the distinct Windows
+  taskbar icon. Keep the preview available for the user's review.
+- Merge a WispTerm PR only after the user explicitly approves that merge.
+  After it merges, close only the preview for that PR.
 - Run automated commands, builds and tests in the background. Launch desktop
   previews minimized without taking the foreground window or keyboard focus.
 - After each PR merges into this fork's `dev`, run the authorized local Windows

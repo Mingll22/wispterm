@@ -591,8 +591,10 @@ OpenSSH error so regressions can be diagnosed without guessing.
 
 ## Local Windows install after merge
 
-For functional changes, give the user an isolated preview and keep it open
-until its PR merges. With a Windows debug build, launch the preview like this:
+For each completed feature or behavior change, give the user an isolated
+preview and keep it open for review. Wait for the user's explicit approval
+before merging any WispTerm PR. With a Windows debug build, launch the
+preview like this:
 
 ```powershell
 .\packaging\windows\preview-local.ps1 -Name PR-20 -Executable C:\path\to\debug\wispterm.exe
@@ -605,7 +607,7 @@ user its preview name so they can open it from the taskbar. Run build commands
 and automated checks in the background without activating other windows.
 For browser previews, keep the task's service available until merge, then stop it.
 
-After each PR merges into this fork's `dev`, run this from Windows PowerShell
+After each approved PR merges into this fork's `dev`, run this from Windows PowerShell
 with Git, the pinned Zig version and the Windows SDK packaging tools:
 
 ```powershell
