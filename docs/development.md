@@ -613,10 +613,11 @@ and automated checks in the background without activating other windows.
 For browser previews, keep the task's service available until merge, then stop it.
 
 For a rendering comparison, use the same saved session content when available.
-Record the font, size, scaling and terminal column count of each window. Use
-the same input stream when investigating a style or a wrap difference, since
-a full-screen program can emit different text for different terminal widths
-or capabilities.
+Record the font, point size, DPI, viewport rows and columns, and color scheme.
+Replay identical terminal bytes to compare styles, wrapping and line drawing.
+Include solid truecolor swatches alongside text to check color values and the
+way glyph edges blend. A full-screen program can emit different links or text
+for different widths, capabilities or session states.
 
 After each approved PR merges into this fork's `dev`, run this from Windows PowerShell
 with Git, the pinned Zig version and the Windows SDK packaging tools:

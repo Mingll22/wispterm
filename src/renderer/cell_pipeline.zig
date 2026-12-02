@@ -3,6 +3,9 @@
 //! Relocated from the legacy instanced-buffer init path (A3). The
 //! vertex-attribute layout matches the CellBg/CellFg memory layout exactly.
 const std = @import("std");
+const builtin = @import("builtin");
+const font = @import("../font/manager.zig");
+const font_backend = @import("../platform/font_backend.zig");
 const AppWindow = @import("../AppWindow.zig");
 const Renderer = @import("Renderer.zig");
 const cell_geometry = @import("cell_geometry.zig");
@@ -152,6 +155,14 @@ pub fn init() void {
     color_fg = Pipeline.init(shaders.fg_vertex_source, shaders.color_fg_fragment_source, color_fg_vao);
     if (bg.program == 0) std.debug.print("BG instanced shader failed\n", .{});
     if (fg.program == 0) std.debug.print("FG instanced shader failed\n", .{});
+    if (comptime builtin.os.tag == .windows) {
+        if (fg.program != 0) {
+            const coverage = font_backend.glyphCoverage(font.g_font_discovery);
+            fg.use();
+            fg.setVec4("glyphGamma", coverage.gamma[0], coverage.gamma[1], coverage.gamma[2], coverage.gamma[3]);
+            fg.setFloat("glyphContrast", coverage.contrast);
+        }
+    }
     if (color_fg.program == 0) std.debug.print("Color FG instanced shader failed\n", .{});
 }
 

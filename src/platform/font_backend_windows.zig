@@ -6,6 +6,14 @@ pub const FallbackFont = font_discovery.IDWriteFont;
 pub const FontDiscovery = font_discovery.FontDiscovery;
 pub const LoadedFont = font_discovery.LoadedFont;
 pub const NativeGlyphFaces = font_discovery.NativeGlyphFaces;
+pub const glyphCoverage = FontDiscovery.glyphCoverage;
+
+pub fn primaryGlyphFaces(discovery: *FontDiscovery, family: []const u8, weight: FontWeight) ?NativeGlyphFaces {
+    if (family.len == 0) return null;
+    const font = (discovery.findFont(family, weight, .NORMAL) catch return null) orelse return null;
+    defer font.release();
+    return NativeGlyphFaces.init(font);
+}
 
 pub const FontFilePath = struct {
     path: [:0]const u8,

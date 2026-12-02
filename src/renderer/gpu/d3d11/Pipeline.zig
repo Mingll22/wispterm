@@ -24,6 +24,8 @@ const Uniforms = extern struct {
     overlay_color: [4]f32 = .{ 1, 1, 1, 1 },
     cell_size_grid_offset: [4]f32 = .{ 0, 0, 0, 0 },
     scalars: [4]f32 = .{ 0, 1, 0, 0 },
+    glyph_gamma: [4]f32 = .{ 0, 0, 0, 0 },
+    glyph_coverage: [4]f32 = .{ 0, 0, 0, 0 },
 };
 
 const identity_projection = [16]f32{
@@ -243,6 +245,8 @@ pub fn setFloat(self: Pipeline, name: [*c]const u8, v: f32) void {
         e.uniforms.scalars[2] = v;
     } else if (std.mem.eql(u8, n, "iTimeDelta")) {
         e.uniforms.scalars[3] = v;
+    } else if (std.mem.eql(u8, n, "glyphContrast")) {
+        e.uniforms.glyph_coverage[0] = v;
     }
 }
 
@@ -286,8 +290,11 @@ pub fn setVec3(self: Pipeline, name: [*c]const u8, x: f32, y: f32, z: f32) void 
 
 pub fn setVec4(self: Pipeline, name: [*c]const u8, x: f32, y: f32, z: f32, w: f32) void {
     const e = entry(self.program) orelse return;
-    if (std.mem.eql(u8, std.mem.span(name), "overlayColor")) {
+    const n = std.mem.span(name);
+    if (std.mem.eql(u8, n, "overlayColor")) {
         e.uniforms.overlay_color = .{ x, y, z, w };
+    } else if (std.mem.eql(u8, n, "glyphGamma")) {
+        e.uniforms.glyph_gamma = .{ x, y, z, w };
     }
 }
 

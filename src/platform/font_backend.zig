@@ -30,6 +30,25 @@ pub const FontDiscovery = impl.FontDiscovery;
 pub const FontFilePath = impl.FontFilePath;
 pub const LoadedFont = impl.LoadedFont;
 
+pub const GlyphCoverage = struct {
+    gamma: [4]f32 = .{ 0, 0, 0, 0 },
+    contrast: f32 = 0,
+};
+
+pub fn glyphCoverage(discovery: ?*FontDiscovery) GlyphCoverage {
+    if (@hasDecl(impl, "glyphCoverage")) {
+        return if (discovery) |d| impl.glyphCoverage(d) else .{};
+    }
+    return .{};
+}
+
+pub fn primaryGlyphFaces(discovery: ?*FontDiscovery, family: []const u8, weight: FontWeight) ?NativeGlyphFaces {
+    if (@hasDecl(impl, "primaryGlyphFaces")) {
+        if (discovery) |d| return impl.primaryGlyphFaces(d, family, weight);
+    }
+    return null;
+}
+
 pub const GlyphMask = struct {
     pixels: []u8,
     width: u32,

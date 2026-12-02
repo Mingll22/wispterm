@@ -132,6 +132,7 @@ pub fn resetTitlebarGlyphCache(allocator: std.mem.Allocator) void {
 // Font fallback system
 pub threadlocal var g_ft_lib: ?freetype.Library = null;
 pub threadlocal var g_font_discovery: ?*font_backend.FontDiscovery = null;
+threadlocal var native_primary_faces: ?font_backend.NativeGlyphFaces = null;
 /// Fallback fonts, each loaded once, plus the codepoint -> font index map and
 /// the negative cache. See fallback_cache.zig.
 pub threadlocal var g_fallback_fonts: fallback_cache.FallbackCache(LoadedFallback) = .{};
@@ -876,12 +877,21 @@ pub fn loadStyledGlyph(codepoint: u32, requested_style: terminal_style.Glyph) ?C
     var glyph_index = primary_face.getCharIndex(codepoint) orelse 0;
     var face_to_use = primary_face;
 
+    if (glyph_index != 0) {
+        if (native_primary_faces) |*faces| {
+            if (loadNativeGlyph(faces, codepoint, style, alloc)) |char_data| {
+                glyph_cache.put(alloc, key, char_data) catch return null;
+                return char_data;
+            }
+        }
+    }
+
     // If glyph is missing (index 0), try to find a fallback font
     if (glyph_index == 0) {
         if (findOrLoadFallback(codepoint, alloc)) |index| {
             const fallback = &g_fallback_fonts.at(index).font;
-            if (isCjkCodepoint(codepoint) and !fallback.face.hasColor()) {
-                if (loadNativeFallbackGlyph(fallback, codepoint, style, alloc)) |char_data| {
+            if (isCjkCodepoint(codepoint) and !fallback.face.hasColor() and fallback.native_faces != null) {
+                if (loadNativeGlyph(&fallback.native_faces.?, codepoint, style, alloc)) |char_data| {
                     glyph_cache.put(alloc, key, char_data) catch return null;
                     return char_data;
                 }
@@ -967,14 +977,13 @@ pub fn loadStyledGlyph(codepoint: u32, requested_style: terminal_style.Glyph) ?C
     return char_data;
 }
 
-fn loadNativeFallbackGlyph(
-    fallback: *LoadedFallback,
+fn loadNativeGlyph(
+    faces: *font_backend.NativeGlyphFaces,
     codepoint: u32,
     style: terminal_style.Glyph,
     alloc: std.mem.Allocator,
 ) ?Character {
     const discovery = g_font_discovery orelse return null;
-    const faces = if (fallback.native_faces) |*faces| faces else return null;
     const em_pixels = @as(f32, @floatFromInt(g_font_size)) * @as(f32, @floatFromInt(g_dpi)) / 72.0;
     const mask = faces.rasterize(discovery, alloc, codepoint, em_pixels, style.bold, style.italic, MAX_GLYPH_DIM) orelse return null;
     defer alloc.free(mask.pixels);
@@ -1191,10 +1200,16 @@ pub fn loadStyledGraphemeGlyph(base_cp: u21, extra_cps: []const u21, style: term
 }
 
 pub fn loadSpriteGlyph(codepoint: u32, alloc: std.mem.Allocator) ?Character {
+    // Windows Terminal sizes its box drawing strokes from the cell width.
+    // Keep underline and other sprite metrics tied to the configured font.
+    const thickness = if (builtin.os.tag == .windows and codepoint >= 0x2500 and codepoint <= 0x257f)
+        @max(1, @as(u32, @intFromFloat(@round(cell_width / 6.0))))
+    else
+        box_thickness;
     const metrics = sprite.Metrics{
         .cell_width = @intFromFloat(cell_width),
         .cell_height = @intFromFloat(cell_height),
-        .box_thickness = box_thickness,
+        .box_thickness = thickness,
     };
 
     var result = sprite.renderSprite(alloc, codepoint, metrics) catch return null;
@@ -1671,10 +1686,19 @@ fn hbFallbackFontCount() usize {
 // Font init / cleanup
 // ============================================================================
 
-/// Preload common character ranges
-pub fn preloadCharacters(face: freetype.Face) void {
-    // Store face for later on-demand loading
+pub fn deinitPrimaryFace() void {
+    if (native_primary_faces) |*faces| faces.deinit();
+    native_primary_faces = null;
+    if (glyph_face) |face| face.deinit();
+    glyph_face = null;
+}
+
+/// Preload common character ranges.
+pub fn preloadCharacters(face: freetype.Face, family: []const u8, weight: font_backend.FontWeight) void {
     glyph_face = face;
+    if (!face.hasColor()) {
+        native_primary_faces = font_backend.primaryGlyphFaces(g_font_discovery, family, weight);
+    }
 
     // Create HarfBuzz font from primary FreeType face for grapheme cluster shaping
     if (g_hb_font) |*hf| hf.destroy();
@@ -1700,7 +1724,9 @@ pub fn preloadCharacters(face: freetype.Face) void {
             }
         }
         if (max_advance > 0) {
-            cell_width = @floatCast(max_advance);
+            // DirectWrite keeps design advances fractional. Terminal cells on
+            // Windows need pixel-aligned edges to avoid sampling atlas gaps.
+            cell_width = @floatCast(if (native_primary_faces != null) @round(max_advance) else max_advance);
         }
     }
 

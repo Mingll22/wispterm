@@ -7529,7 +7529,7 @@ fn reloadFontFaces(
 ) bool {
     const new_face = font.loadFontFromConfig(allocator, family, weight, font_size, ft_lib) orelse return false;
 
-    if (font.glyph_face) |old| old.deinit();
+    font.deinitPrimaryFace();
     font.clearGlyphCache(allocator);
     font.clearFallbackFaces(allocator);
     font.g_bell_cache = null;
@@ -7537,7 +7537,7 @@ fn reloadFontFaces(
     font.g_bell_emoji_face = null;
 
     font.g_font_size = font_size;
-    font.preloadCharacters(new_face);
+    font.preloadCharacters(new_face, family, weight);
 
     rebuildTitlebarFont(allocator, family, weight, uiFontSize(font_size), ft_lib);
     rebuildIconFont(allocator, ft_lib);
@@ -8365,7 +8365,7 @@ fn runMainLoop(self: *AppWindow) !void {
 
     ui_pipeline.init();
     cell_pipeline.init();
-    font.preloadCharacters(face);
+    font.preloadCharacters(face, requested_font, requested_weight);
 
     rebuildTitlebarFont(allocator, requested_font, requested_weight, uiFontSize(font_size), ft_lib);
     _ = syncWindowTitlebarHeight(&backend_window);
@@ -8381,8 +8381,7 @@ fn runMainLoop(self: *AppWindow) !void {
         }
 
         // Clean up the current font face (may have been replaced by hot-reload)
-        if (font.glyph_face) |f| f.deinit();
-        font.glyph_face = null;
+        font.deinitPrimaryFace();
         // Clean up glyph cache and atlas
         font.clearGlyphCache(allocator);
         font.clearFallbackFaces(allocator);
