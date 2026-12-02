@@ -8220,7 +8220,7 @@ fn runMainLoop(self: *AppWindow) !void {
         .title = "WispTerm",
         .x = init_x,
         .y = init_y,
-        .maximize = (g_start_maximize or restore_maximized) and !g_start_fullscreen, // Don't maximize if going fullscreen
+        .maximize = g_start_maximize and !g_start_fullscreen and !restore_maximized,
     }) catch |err| {
         std.debug.print("Failed to create platform window: {}\n", .{err});
         return err;
@@ -8483,6 +8483,12 @@ fn runMainLoop(self: *AppWindow) !void {
         window_backend.resizeClientArea(&backend_window, sw, saved_fb_h.?);
     } else if (term_cols > 0 and term_rows > 0) {
         window_backend.resizeClientArea(&backend_window, target_fb_width, target_fb_height);
+    }
+
+    // Apply the remembered windowed size first. Win32 can keep the maximized
+    // style even if a later client resize has shrunk the actual window.
+    if (restore_maximized and !g_start_fullscreen and !window_backend.isMaximized(&backend_window)) {
+        window_backend.toggleMaximized(&backend_window);
     }
 
     // Get actual window client size (after potential resize)
