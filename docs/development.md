@@ -589,6 +589,39 @@ Keep stderr visible for helper `ssh.exe`/`scp.exe` failures. Do not reduce
 failures to a generic "SSH image upload failed"; preserve the underlying
 OpenSSH error so regressions can be diagnosed without guessing.
 
+## Local Windows install after merge
+
+For functional changes, give the user an isolated preview and keep it open
+until its PR merges. With a Windows debug build, launch the preview like this:
+
+```powershell
+.\packaging\windows\preview-local.ps1 -Name PR-20 -Executable C:\path\to\debug\wispterm.exe
+```
+
+The script uses separate app data and gives the preview window an orange-marked
+Windows taskbar icon. It automatically prepares a separate preview executable
+with that icon. It starts minimized without taking keyboard focus. Tell the
+user its preview name so they can open it from the taskbar. Run build commands
+and automated checks in the background without activating other windows.
+For browser previews, keep the task's service available until merge, then stop it.
+
+After each PR merges into this fork's `dev`, run this from Windows PowerShell
+with Git, the pinned Zig version and the Windows SDK packaging tools:
+
+```powershell
+.\packaging\windows\update-local.ps1 -PreviewName PR-20
+```
+
+Use the same preview name so the update closes that window and removes its
+managed preview files. Omit `-PreviewName` for a task without a desktop preview.
+Use `-ZigExe` if Zig is outside PATH and the project's
+cached toolchain. The script fetches `dev` into a managed Windows build checkout,
+packages the ReleaseFast desktop build and installs it at the path used by the
+WispTerm Start menu shortcut. The installed `version.txt` records the source
+commit. Running WispTerm and Codex sessions stay open. The next launch loads the
+new executable. This is the local Windows workflow covered by the user's
+standing authorization. Published releases follow the tagged workflow below.
+
 ## Packaging
 
 ### Windows

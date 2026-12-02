@@ -1,0 +1,127 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class WispTermPreviewWindows
+{
+    private static readonly IntPtr Icon = new IntPtr(3);       // RT_ICON
+    private static readonly IntPtr IconGroup = new IntPtr(14); // RT_GROUP_ICON
+    private static readonly IntPtr MainIcon = new IntPtr(1);
+    private const ushort PreviewImage = 12001;
+
+    private delegate bool EnumLanguage(IntPtr module, IntPtr type, IntPtr name, ushort language, IntPtr param);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadLibraryEx(string name, IntPtr file, uint flags);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool FreeLibrary(IntPtr module);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool EnumResourceLanguages(IntPtr module, IntPtr type, IntPtr name, EnumLanguage func, IntPtr param);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr BeginUpdateResource(string name, bool deleteExisting);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool UpdateResource(IntPtr update, IntPtr type, IntPtr name, ushort language, byte[] data, uint length);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool EndUpdateResource(IntPtr update, bool discard);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StartupInfo
+    {
+        public uint Size;
+        public IntPtr Reserved, Desktop, Title;
+        public uint X, Y, Width, Height, Columns, Rows, Fill, Flags;
+        public ushort ShowWindow, ReservedSize;
+        public IntPtr ReservedData, Input, Output, Error;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInfo
+    {
+        public IntPtr Process, Thread;
+        public uint ProcessId, ThreadId;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateProcess(string executable, StringBuilder command,
+        IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint creationFlags,
+        IntPtr environment, string currentDirectory, ref StartupInfo start, out ProcessInfo info);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    public static uint StartMinimized(string executable, string title, string directory)
+    {
+        var start = new StartupInfo();
+        start.Size = (uint)Marshal.SizeOf(typeof(StartupInfo));
+        start.Flags = 1;      // STARTF_USESHOWWINDOW
+        start.ShowWindow = 7; // SW_SHOWMINNOACTIVE
+        var command = new StringBuilder("\"" + executable + "\" --title \"" + title + "\"");
+        ProcessInfo info;
+        const uint NoConsole = 0x08000000; // CREATE_NO_WINDOW
+        if (!CreateProcess(executable, command, IntPtr.Zero, IntPtr.Zero, false,
+            NoConsole, IntPtr.Zero, directory, ref start, out info))
+            throw new Win32Exception();
+
+        CloseHandle(info.Thread);
+        CloseHandle(info.Process);
+        return info.ProcessId;
+    }
+
+    public static void Apply(string executable, byte[] png, byte size)
+    {
+        var languages = new List<ushort>();
+        IntPtr module = LoadLibraryEx(executable, IntPtr.Zero, 0x22); // data file + image resource
+        if (module == IntPtr.Zero) throw new Win32Exception();
+        try
+        {
+            EnumLanguage collect = (handle, type, name, language, param) => { languages.Add(language); return true; };
+            if (!EnumResourceLanguages(module, IconGroup, MainIcon, collect, IntPtr.Zero))
+                throw new Win32Exception();
+        }
+        finally { FreeLibrary(module); }
+
+        byte[] directory;
+        using (var stream = new MemoryStream())
+        using (var writer = new BinaryWriter(stream))
+        {
+            writer.Write((ushort)0); // reserved
+            writer.Write((ushort)1); // icon group
+            writer.Write((ushort)1); // one frame
+            writer.Write(size);
+            writer.Write(size);
+            writer.Write((ushort)0); // color count and reserved
+            writer.Write((ushort)1); // planes
+            writer.Write((ushort)32);
+            writer.Write((uint)png.Length);
+            writer.Write(PreviewImage);
+            directory = stream.ToArray();
+        }
+
+        IntPtr update = BeginUpdateResource(executable, false);
+        if (update == IntPtr.Zero) throw new Win32Exception();
+        bool complete = false;
+        try
+        {
+            foreach (ushort language in languages)
+            {
+                if (!UpdateResource(update, Icon, new IntPtr(PreviewImage), language, png, (uint)png.Length))
+                    throw new Win32Exception();
+                if (!UpdateResource(update, IconGroup, MainIcon, language, directory, (uint)directory.Length))
+                    throw new Win32Exception();
+            }
+            complete = true;
+        }
+        finally
+        {
+            if (!EndUpdateResource(update, !complete) && complete) throw new Win32Exception();
+        }
+    }
+}
