@@ -518,7 +518,12 @@ fn fallbackScaleFactor(primary: freetype.Face, fallback: freetype.Face) f64 {
 }
 
 fn glyphTargetForCodepoint(codepoint: u32) freetype.LoadFlags.Target {
-    return if (isCjkCodepoint(codepoint)) .normal else .light;
+    if (!isCjkCodepoint(codepoint)) return .light;
+
+    // Windows TrueType fonts can weaken thin horizontal strokes at certain
+    // pixel sizes with normal hinting. Use full grid fitting for CJK outlines.
+    // The caller still rasterizes into the normal antialiased atlas.
+    return if (builtin.os.tag == .windows) .mono else .normal;
 }
 
 /// Returns true if the codepoint is a Regional Indicator Symbol (used for flag emoji).
