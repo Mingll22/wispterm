@@ -105,13 +105,15 @@ function Set-PreviewSavedWindowSize($Process, [string]$StatePath) {
         if ($line -cmatch '^window-height\s*=\s*(\d{1,5})\s*$') { $height = [int]$Matches[1] }
     }
     if (!$width -or !$height) { return }
-    for ($i = 0; $i -lt 40 -and !$Process.MainWindowHandle; $i++) {
+    $window = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and !$Process.HasExited; $i++) {
+        $window = [WispTermPreviewWindows]::FindPreviewWindow($Process.Id)
+        if ($window -ne [IntPtr]::Zero) { break }
         Start-Sleep -Milliseconds 100
-        $Process.Refresh()
     }
-    if (!$Process.MainWindowHandle) {
-        Write-Warning 'The preview window is still starting. Its saved size could not be applied.'
+    if ($window -eq [IntPtr]::Zero) {
+        Write-Warning 'The preview window did not become available to apply its saved size.'
         return
     }
-    [WispTermPreviewWindows]::ApplySavedSize($Process.MainWindowHandle, $width, $height)
+    [WispTermPreviewWindows]::ApplySavedSize($window, $width, $height)
 }

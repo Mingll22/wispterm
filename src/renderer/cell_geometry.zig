@@ -4,6 +4,7 @@
 //! fast test suite. The impure glyph lookup (font.loadGlyph / font.glyphUV)
 //! stays in cell_renderer.
 const std = @import("std");
+const terminal_style = @import("../font/terminal_style.zig");
 
 pub const MAX_GRAPHEME: usize = 8;
 
@@ -42,6 +43,12 @@ pub const SnapCell = struct {
     wide: enum(u2) { narrow = 0, wide = 1, spacer_tail = 2, spacer_head = 3 } = .narrow,
     grapheme: [MAX_GRAPHEME]u21 = .{0} ** MAX_GRAPHEME,
     grapheme_len: u4 = 0,
+    glyph_style: terminal_style.Glyph = .{},
+    underline: terminal_style.Underline = .none,
+    underline_color: ?[3]f32 = null,
+    strikethrough: bool = false,
+    overline: bool = false,
+    invisible: bool = false,
 };
 
 pub const Rgb = [3]f32;

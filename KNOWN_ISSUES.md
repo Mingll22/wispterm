@@ -39,13 +39,6 @@ console release unless the release explicitly includes `remote/`.
   real `debug\test-d3d11-environment-smoke.ps1` artifacts when the environment
   becomes available.
 
-- Windows desktop output can flatten the text hierarchy of full-screen apps.
-  Replayed SGR samples under WSL show no distinction for bold, italic,
-  underline or strikethrough, and concealed content stays visible. The
-  desktop renderer's cell snapshot carries colors and glyph data without
-  these attributes. Compare headings and underlined links in the same
-  session when reviewing terminal rendering.
-
 - Kitty graphics emitted by programs running *inside* a Windows session never
   reach WispTerm. Every local shell and `ssh.exe` tab runs under ConPTY, and
   conhost's VT parser discards APC strings — the `ESC _ G … ESC \` carrier of

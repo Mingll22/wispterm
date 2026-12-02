@@ -30,6 +30,27 @@ pub const FontDiscovery = impl.FontDiscovery;
 pub const FontFilePath = impl.FontFilePath;
 pub const LoadedFont = impl.LoadedFont;
 
+pub const GlyphMask = struct {
+    pixels: []u8,
+    width: u32,
+    height: u32,
+    left: i32,
+    top: i32,
+    advance: f32,
+};
+
+pub const NativeGlyphFaces = if (@hasDecl(impl, "NativeGlyphFaces")) impl.NativeGlyphFaces else struct {
+    pub fn init(_: *FallbackFont) ?@This() {
+        return null;
+    }
+
+    pub fn deinit(_: *@This()) void {}
+
+    pub fn rasterize(_: *@This(), _: *FontDiscovery, _: std.mem.Allocator, _: u32, _: f32, _: bool, _: bool, _: u32) ?GlyphMask {
+        return null;
+    }
+};
+
 pub const TitlebarIconFont = struct {
     display_name: []const u8,
     path: [:0]const u8,

@@ -171,6 +171,7 @@ pub const CS_DBLCLKS: UINT = 0x0008;
 
 // ShowWindow commands
 const SW_MINIMIZE: INT = 6;
+const SW_SHOWMINNOACTIVE: INT = 7;
 const SW_HIDE: INT = 0;
 const SW_SHOW: INT = 5;
 const SW_RESTORE: INT = 9;
@@ -353,6 +354,18 @@ extern "user32" fn CreateWindowExW(
     lpParam: ?*anyopaque,
 ) callconv(.winapi) ?HWND;
 extern "user32" fn ShowWindow(hWnd: HWND, nCmdShow: INT) callconv(.winapi) BOOL;
+extern "kernel32" fn GetStartupInfoW(lpStartupInfo: *windows.STARTUPINFOW) callconv(.winapi) void;
+
+var initial_show_claimed: std.atomic.Value(bool) = .init(false);
+
+fn startMinimizedWithoutActivation() bool {
+    if (initial_show_claimed.swap(true, .monotonic)) return false;
+
+    const STARTF_USESHOWWINDOW = 1;
+    var startup: windows.STARTUPINFOW = undefined;
+    GetStartupInfoW(&startup);
+    return startup.dwFlags & STARTF_USESHOWWINDOW != 0 and startup.wShowWindow == SW_SHOWMINNOACTIVE;
+}
 extern "user32" fn DestroyWindow(hWnd: HWND) callconv(.winapi) BOOL;
 extern "user32" fn DefWindowProcW(hWnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.winapi) LRESULT;
 extern "user32" fn GetMessageW(lpMsg: *MSG, hWnd: ?HWND, wMsgFilterMin: UINT, wMsgFilterMax: UINT) callconv(.winapi) BOOL;
@@ -1134,12 +1147,14 @@ pub const Window = struct {
             createContextAttribs = @ptrCast(wglCreateContextAttribsARB_ptr.?);
         }
 
+        // Honor a non-activating startup before creating any visible main window.
+        const start_minimized = startMinimizedWithoutActivation();
         // --- Step 3: Create the real window ---
         const hwnd = CreateWindowExW(
             WS_EX_APPWINDOW,
             real_class,
             title,
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            WS_OVERLAPPEDWINDOW | (if (start_minimized) 0 else WS_VISIBLE),
             if (x) |xv| xv else CW_USEDEFAULT,
             if (y) |yv| yv else CW_USEDEFAULT,
             physical_width,
@@ -1175,7 +1190,7 @@ pub const Window = struct {
 
         // Force Windows to recalculate the non-client area using our WM_NCCALCSIZE handler.
         // Without this, the native titlebar may still appear until the window is resized.
-        _ = SetWindowPos(hwnd, null, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+        _ = SetWindowPos(hwnd, null, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 
         // Accept drag-and-drop files
         DragAcceptFiles(hwnd, 1);
@@ -1316,7 +1331,9 @@ pub const Window = struct {
 
         // Apply initial window state (maximize)
         // Note: fullscreen is handled separately via toggleFullscreen after init
-        if (maximize) {
+        if (start_minimized) {
+            _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        } else if (maximize) {
             _ = ShowWindow(hwnd, SW_MAXIMIZE);
             // Update size after maximize
             _ = GetClientRect(hwnd, &rect);
@@ -1438,7 +1455,7 @@ pub const Window = struct {
             0,
             rect.right - rect.left,
             rect.bottom - rect.top,
-            SWP_NOZORDER | SWP_NOMOVE,
+            SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
         );
     }
 

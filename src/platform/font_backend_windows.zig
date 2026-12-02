@@ -5,6 +5,7 @@ pub const FontWeight = font_discovery.DWRITE_FONT_WEIGHT;
 pub const FallbackFont = font_discovery.IDWriteFont;
 pub const FontDiscovery = font_discovery.FontDiscovery;
 pub const LoadedFont = font_discovery.LoadedFont;
+pub const NativeGlyphFaces = font_discovery.NativeGlyphFaces;
 
 pub const FontFilePath = struct {
     path: [:0]const u8,

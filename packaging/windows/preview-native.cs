@@ -75,6 +75,36 @@ public static class WispTermPreviewWindows
         return info.ProcessId;
     }
 
+    private delegate bool EnumWindow(IntPtr hwnd, IntPtr param);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindow visit, IntPtr param);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int capacity);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hwnd);
+
+    public static IntPtr FindPreviewWindow(uint previewProcessId)
+    {
+        var result = IntPtr.Zero;
+        var name = new StringBuilder(64);
+        EnumWindows((hwnd, ignored) =>
+        {
+            uint owner;
+            GetWindowThreadProcessId(hwnd, out owner);
+            if (owner != previewProcessId || !IsWindowVisible(hwnd)) return true;
+            if (GetClassName(hwnd, name, name.Capacity) == 0 || name.ToString() != "WispTermWindowClass") return true;
+            result = hwnd;
+            return false;
+        }, IntPtr.Zero);
+        return result;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct WindowPlacement
     {
