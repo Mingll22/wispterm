@@ -18,14 +18,14 @@ the release explicitly includes the Web console.
 
 ```powershell
 zig build                         # Debug build for development
-zig build -Doptimize=ReleaseFast  # ReleaseFast build for distribution
+zig build -Doptimize=ReleaseFast  # ReleaseFast build for user previews and distribution
 Remove-Item -Recurse -Force .\zig-out, .\.zig-cache -ErrorAction SilentlyContinue
 ```
 
 The `Makefile` may still exist as a convenience wrapper, but normal Windows
 development should use PowerShell and direct `zig` commands. Always use
-`zig build` for development; only use `zig build -Doptimize=ReleaseFast` for
-final/shipping builds.
+`zig build` for development. Use `zig build -Doptimize=ReleaseFast` for
+user previews, performance comparisons, and shipping builds.
 
 `defaultDevelopmentTarget()` in [build.zig](../build.zig) selects
 `x86_64-windows-gnu`. A normal Windows development build can use that default.
@@ -593,11 +593,12 @@ OpenSSH error so regressions can be diagnosed without guessing.
 
 For each completed feature or behavior change, give the user an isolated
 preview and keep it open for review. Wait for the user's explicit approval
-before merging any WispTerm PR. With a Windows debug build, launch the
-preview like this:
+before merging any WispTerm PR. Build the preview in `ReleaseFast` and launch
+it from a separate output directory.
 
 ```powershell
-.\packaging\windows\preview-local.ps1 -Name PR-20 -Executable C:\path\to\debug\wispterm.exe
+zig build -Doptimize=ReleaseFast -p C:\path\to\preview
+.\packaging\windows\preview-local.ps1 -Name PR-20 -Executable C:\path\to\preview\bin\wispterm.exe
 ```
 
 The script uses separate app data and gives the preview window an orange-marked
@@ -607,10 +608,17 @@ panes use fresh shells in their saved local directories. The installed config is
 read as an include and Settings edits go to the preview profile. Local preview
 files can reopen from the layout. Saved commands, agent sessions and remote
 connections stay with the installed workspace. The window starts minimized
-without taking keyboard focus. Tell the
-user its preview name so they can open it from the taskbar. Run build commands
-and automated checks in the background without activating other windows.
-For browser previews, keep the task's service available until merge, then stop it.
+without taking keyboard focus. Tell the user its preview name so they can open
+it from the taskbar. For an unpackaged binary, the launcher copies the installed
+ConPTY pair when available. Run build commands and automated checks in the
+background without activating other windows. For browser previews, keep the
+task's service available until merge, then stop it.
+
+The [pinned Ghostty VT build options](https://github.com/ghostty-org/ghostty/blob/4dcb09ada0c0909717d92547623b26eafa50ca8a/src/build/Config.zig#L583-L589)
+enable expensive page-integrity checks in Debug. Large TUI redraws can keep the
+terminal-state lock busy while those checks run. Use the `ReleaseFast` preview
+when measuring input latency and record the application, console host, columns,
+rows, and DPI.
 
 For a rendering comparison, use the same saved session content when available.
 Record the font, point size, DPI, viewport rows and columns, and color scheme.
@@ -626,8 +634,8 @@ with Git, the pinned Zig version and the Windows SDK packaging tools:
 .\packaging\windows\update-local.ps1 -PreviewName PR-20
 ```
 
-Use the same preview name so the update closes that window and removes its
-managed preview files. Omit `-PreviewName` for a task without a desktop preview.
+Pass the preview names for the PR so the update closes those windows and removes
+their managed preview files. Omit `-PreviewName` for a task without a desktop preview.
 Use `-ZigExe` if Zig is outside PATH and the project's
 cached toolchain. The script fetches `dev` into a managed Windows build checkout,
 packages the ReleaseFast desktop build and installs it at the path used by the

@@ -39,6 +39,23 @@ function Set-PreviewIcon([string]$Source, [string]$Exe) {
     }
 }
 
+function Copy-PreviewConsoleHost([string]$InstallExe, [string]$Bin) {
+    if (!(Test-Path -LiteralPath $InstallExe -PathType Leaf)) { return }
+    $pair = @('conpty.dll', 'OpenConsole.exe')
+    foreach ($file in $pair) {
+        # Keep packaged inputs intact. Never mix files from different hosts.
+        if (Test-Path -LiteralPath (Join-Path $Bin $file)) { return }
+    }
+
+    $installDir = Split-Path -Parent $InstallExe
+    foreach ($file in $pair) {
+        if (!(Test-Path -LiteralPath (Join-Path $installDir $file) -PathType Leaf)) { return }
+    }
+    foreach ($file in $pair) {
+        Copy-Item -LiteralPath (Join-Path $installDir $file) -Destination $Bin
+    }
+}
+
 $root = Join-Path ([IO.Path]::GetFullPath($BuildDir)) "previews\$Name"
 $data = Join-Path $root 'appdata'
 $statePath = Join-Path $root 'window.json'
@@ -106,6 +123,8 @@ try {
             Initialize-PreviewProfile $installedProfile $installedConfig $configDir
         }
         Copy-Item -LiteralPath (Split-Path -Parent $Executable) -Destination $bin -Recurse
+        $install = if ($installedExe -and (Test-Path -LiteralPath $installedExe -PathType Leaf)) { $installedExe } else { $defaultInstall }
+        Copy-PreviewConsoleHost $install $bin
         $copiedExe = Join-Path $bin (Split-Path -Leaf $Executable)
         Set-PreviewIcon $Executable $copiedExe
         Rename-Item -LiteralPath $copiedExe -NewName (Split-Path -Leaf $previewExe)
