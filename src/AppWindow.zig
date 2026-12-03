@@ -731,8 +731,7 @@ test "AppWindow: skill center import picker allows empty library and blocks tool
         tab.g_tabs = previous_tabs;
         tab.g_tab_count = previous_count;
         active_tab_state.g_active_tab = previous_active;
-        g_force_rebuild = previous_force_rebuild;
-        g_cells_valid = previous_cells_valid;
+        restoreDirtyFlagsForTest(previous_force_rebuild, previous_cells_valid);
     }
 
     g_allocator = allocator;
@@ -753,8 +752,7 @@ test "AppWindow: skill center import picker allows empty library and blocks tool
     }
 
     const session = activeSkillCenter() orelse return error.ExpectedSkillCenterTab;
-    g_force_rebuild = false;
-    g_cells_valid = true;
+    restoreDirtyFlagsForTest(false, true);
     try std.testing.expect(skillCenterImport());
     try std.testing.expect(g_force_rebuild);
     try std.testing.expect(!g_cells_valid);
@@ -798,8 +796,7 @@ test "AppWindow: skill center import picker allows empty library and blocks tool
     skill_path_owned = false;
     session.mutex.unlock();
 
-    g_force_rebuild = false;
-    g_cells_valid = true;
+    restoreDirtyFlagsForTest(false, true);
     try std.testing.expect(!skillCenterOpenPicker(.import_));
     try std.testing.expect(!g_force_rebuild);
     try std.testing.expect(g_cells_valid);
@@ -819,8 +816,7 @@ test "AppWindow: skill center tool toggle failure uses toggle status" {
         tab.g_tabs = previous_tabs;
         tab.g_tab_count = previous_count;
         active_tab_state.g_active_tab = previous_active;
-        g_force_rebuild = previous_force_rebuild;
-        g_cells_valid = previous_cells_valid;
+        restoreDirtyFlagsForTest(previous_force_rebuild, previous_cells_valid);
     }
 
     g_allocator = allocator;
@@ -8826,6 +8822,35 @@ fn runMainLoop(self: *AppWindow) !void {
             window_backend.pumpAppEvents(@as(f64, @floatFromInt(wait_ms)) / 1000.0);
             continue;
         }
+        const titlebar_offset = syncWindowTitlebarHeight(win);
+        const left_panels_w = leftPanelsWidth();
+        const right_panels_w = rightPanelsWidthForWindow(fb_width);
+        logFrameGeometryIfChanged(win, fb_width, fb_height, titlebar_offset);
+        {
+            const perf = ui_perf.begin("appwindow.browser_panel_sync");
+            defer perf.end();
+            browser_panel.sync(window_backend.nativeHandle(win), fb_width, fb_height, titlebar_offset, left_panels_w, browserPanelRightOffset(), overlays.anyBlockingOverlayVisible());
+        }
+
+        const content = split_layout.splitContentRect(fb_width, fb_height, titlebar_offset, left_panels_w, right_panels_w).pixels();
+        const frame_tab = activeTab();
+        const split_count = if (frame_tab) |active_tab| layout: {
+            const count = split_layout.computeSplitLayout(active_tab, content);
+            remote_sync.syncLayout(remoteSyncHost(), allocator);
+            control_api.syncPanes(allocator);
+            control_api.syncUiState(allocator);
+            syncImeCaretPosition(win, count);
+
+            // Layout can resize a surface and end synchronized output. Check
+            // the resulting surfaces before counting a frame or taking a DXGI
+            // slot. The PTY reader wakes the loop when the batch ends.
+            if (active_tab.kind == .terminal and synchronizedOutputPendingForVisibleSplits(count)) {
+                const wait_ms = @min(render_gate.MIN_TIMEOUT_MS, remote_lease_wait_ms orelse render_gate.MIN_TIMEOUT_MS);
+                window_backend.pumpAppEvents(@as(f64, @floatFromInt(wait_ms)) / 1000.0);
+                continue;
+            }
+            break :layout count;
+        } else 0;
         if (blink.due) g_gate_last_blink_render = gate_now;
 
         frame_timing.beginFrame();
@@ -8862,32 +8887,7 @@ fn runMainLoop(self: *AppWindow) !void {
         frame_timing.endStage(.atlas_sync, atlas_sync_stage);
         const draw_stage = frame_timing.beginStage();
 
-        const titlebar_offset = syncWindowTitlebarHeight(win);
-        const left_panels_w = leftPanelsWidth();
-        const right_panels_w = rightPanelsWidthForWindow(fb_width);
-        logFrameGeometryIfChanged(win, fb_width, fb_height, titlebar_offset);
-        {
-            const perf = ui_perf.begin("appwindow.browser_panel_sync");
-            defer perf.end();
-            browser_panel.sync(window_backend.nativeHandle(win), fb_width, fb_height, titlebar_offset, left_panels_w, browserPanelRightOffset(), overlays.anyBlockingOverlayVisible());
-        }
-
-        if (activeTab()) |active_tab| {
-            const content = split_layout.splitContentRect(fb_width, fb_height, titlebar_offset, left_panels_w, right_panels_w).pixels();
-            const split_count = split_layout.computeSplitLayout(active_tab, content);
-            remote_sync.syncLayout(remoteSyncHost(), allocator);
-            control_api.syncPanes(allocator);
-            control_api.syncUiState(allocator);
-            syncImeCaretPosition(win, split_count);
-            if (active_tab.kind != .ai_chat and active_tab.kind != .ai_history and active_tab.kind != .memory_center and active_tab.kind != .conversation_center and active_tab.kind != .skill_center and active_tab.kind != .port_forwarding and active_tab.kind != .settings and active_tab.kind != .password_store and active_tab.kind != .sync and synchronizedOutputPendingForVisibleSplits(split_count)) {
-                // Block instead of spinning at ~1kHz: the IO thread posts a
-                // wakeup when the application ends synchronized output (or new
-                // output arrives), and the timeout bounds the watchdog check.
-                window_backend.pumpAppEvents(@as(f64, @floatFromInt(render_gate.MIN_TIMEOUT_MS)) / 1000.0);
-                frame_timing.abortFrame();
-                continue;
-            }
-
+        if (frame_tab) |active_tab| {
             // Every branch below snapshots terminal state, so consume the PTY
             // dirty flags first: output processed after this point re-arms the
             // gate and posts its own wakeup instead of being lost to a
