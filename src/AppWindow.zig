@@ -8832,9 +8832,9 @@ fn runMainLoop(self: *AppWindow) !void {
             browser_panel.sync(window_backend.nativeHandle(win), fb_width, fb_height, titlebar_offset, left_panels_w, browserPanelRightOffset(), overlays.anyBlockingOverlayVisible());
         }
 
+        const content = split_layout.splitContentRect(fb_width, fb_height, titlebar_offset, left_panels_w, right_panels_w).pixels();
         const frame_tab = activeTab();
         const split_count = if (frame_tab) |active_tab| layout: {
-            const content = split_layout.splitContentRect(fb_width, fb_height, titlebar_offset, left_panels_w, right_panels_w).pixels();
             const count = split_layout.computeSplitLayout(active_tab, content);
             remote_sync.syncLayout(remoteSyncHost(), allocator);
             control_api.syncPanes(allocator);
