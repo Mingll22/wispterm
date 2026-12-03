@@ -1,6 +1,8 @@
 //! GLSL shader sources for the OpenGL backend. The Metal backend (Phase D)
 //! provides the symmetric MSL set under gpu/metal/shaders.zig.
 
+const builtin = @import("builtin");
+
 pub const vertex_shader_source: [*c]const u8 =
     \\#version 330 core
     \\layout (location = 0) in vec4 vertex;
@@ -87,15 +89,27 @@ pub const fg_vertex_source: [*c]const u8 =
     \\}
 ;
 
-pub const fg_fragment_source: [*c]const u8 =
-    \\#version 330 core
+const glyph_coverage_define = if (builtin.os.tag == .windows) "#define GLYPH_COVERAGE\n" else "";
+
+pub const fg_fragment_source: [*c]const u8 = "#version 330 core\n" ++ glyph_coverage_define ++
     \\in vec2 vTexCoord;
     \\flat in vec3 vColor;
     \\uniform sampler2D atlas;
+    \\#ifdef GLYPH_COVERAGE
+    \\uniform vec4 glyphGamma;
+    \\uniform float glyphContrast;
+    \\#endif
     \\out vec4 fragColor;
     \\void main() {
     \\    float a = texture(atlas, vTexCoord).r;
-    \\    fragColor = vec4(vColor, 1.0) * vec4(1.0, 1.0, 1.0, a);
+    \\#ifdef GLYPH_COVERAGE
+    \\    float contrast = glyphContrast * clamp(3.0 - 4.0 * dot(vColor, vec3(0.30, 0.59, 0.11)), 0.0, 1.0);
+    \\    a = a * (1.0 + contrast) / (1.0 + a * contrast);
+    \\    float intensity = dot(vColor, vec3(0.25, 0.5, 0.25));
+    \\    float correction = (glyphGamma.x * intensity + glyphGamma.y) * a + glyphGamma.z * intensity + glyphGamma.w;
+    \\    a += a * (1.0 - a) * correction;
+    \\#endif
+    \\    fragColor = vec4(vColor, a);
     \\}
 ;
 

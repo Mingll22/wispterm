@@ -63,6 +63,19 @@ and the [roadmap](ROADMAP.md).
   wire protocol and development checks. The Ghostty comparison is waived for
   `remote/`. Follow the existing Remote architecture and the agreed Web and
   mobile behavior.
+- Provide an isolated, usable preview for every completed feature or behavior
+  change. Use the documented desktop launcher for the distinct Windows
+  taskbar icon and initialize it from the installed terminal's settings,
+  theme, window state and saved workspace. Use the same session content for
+  rendering comparisons whenever available. Keep the preview open for review.
+- Merge a WispTerm PR only after the user explicitly approves that merge.
+  After it merges, close only the preview for that PR.
+- Run automated commands, builds and tests in the background. Launch desktop
+  previews minimized without taking the foreground window or keyboard focus.
+- After each PR merges into this fork's `dev`, run the authorized local Windows
+  [update workflow](docs/development.md#local-windows-install-after-merge). It
+  builds and installs the merged release for the next launch while current
+  WispTerm and Codex sessions keep running.
 - Before changing version surfaces, read the
   [desktop release checklist](docs/development.md#version-sources). Change
   [Remote version surfaces](remote/README.md#remote-versions) only when the

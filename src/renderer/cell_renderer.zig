@@ -18,7 +18,18 @@ const cell_pipeline = @import("cell_pipeline.zig");
 const underline_span = @import("../input/underline_span.zig");
 const image_renderer = @import("image_renderer.zig");
 const cell_geometry = @import("cell_geometry.zig");
+const text_style = @import("../font/terminal_style.zig");
 const frame_timing = @import("../appwindow/frame_timing.zig");
+const ime_caret = @import("../ime_caret.zig");
+
+pub const ImeComposition = struct { surface: *Surface, span: ime_caret.Span };
+pub threadlocal var ime_composition: ?ImeComposition = null;
+
+pub fn imeCellWidth(codepoint: u21) usize {
+    if (codepoint < 0x20) return 0;
+    if (codepoint < 0x80) return 1;
+    return @intCast(@max(0, @import("uucode").get(.width, codepoint)));
+}
 
 const Character = font.Character;
 const Selection = Surface.Selection;
@@ -111,6 +122,11 @@ pub fn updateTerminalCells(rend: *Renderer, terminal: *ghostty_vt.Terminal) bool
 
     const screen = terminal.screens.active;
     const viewport_active = screen.pages.viewport == .active;
+    const previous_ime_span = rend.ime_span;
+    rend.ime_span = if (ime_composition) |ime|
+        (if (viewport_active and ime.surface == rend.surface) ime.span else null)
+    else
+        null;
     const selection_active = currentRenderSelection().active;
     const viewport_pin = screen.pages.getTopLeft(.viewport);
     rend.cached_viewport_offset = AppWindow.input.viewportOffsetForSurfaceLocked(rend.surface);
@@ -183,6 +199,15 @@ pub fn updateTerminalCells(rend: *Renderer, terminal: *ghostty_vt.Terminal) bool
                 if (!snapshot_rows_only) dirty_row_start = dirty_row_idx;
                 snapshot_rows_only = true;
                 dirty_row_end = dirty_row_idx + 1;
+            }
+        }
+        if (!std.meta.eql(previous_ime_span, rend.ime_span)) {
+            for ([_]?ime_caret.Span{ previous_ime_span, rend.ime_span }) |maybe_span| {
+                const span = maybe_span orelse continue;
+                if (span.row >= terminal.rows) continue;
+                dirty_row_start = if (snapshot_rows_only) @min(dirty_row_start, span.row) else span.row;
+                dirty_row_end = @max(dirty_row_end, span.row + 1);
+                snapshot_rows_only = true;
             }
         }
         if (snapshot_rows_only) break :blk true;
@@ -305,7 +330,7 @@ pub fn rebuildCells(rend: *Renderer) void {
     const normal_bg_alpha: f32 = if (AppWindow.background_image.g_enabled) gpu.background_opacity else 1.0;
     var allocation_failed = false;
 
-    for (row_start..row_end) |row_idx| {
+    rows: for (row_start..row_end) |row_idx| {
         var row_cache = &rend.row_cache.items[row_idx];
         row_cache.clear();
         row_cache.bg.ensureTotalCapacity(allocator, render_cols) catch {
@@ -321,13 +346,11 @@ pub fn rebuildCells(rend: *Renderer) void {
             break;
         };
         row_cache.bg.items.len = render_cols;
-        row_cache.fg.items.len = render_cols;
         row_cache.color_fg.items.len = render_cols;
 
         const row_f: f32 = @floatFromInt(row_idx);
         const row_base = row_idx * render_cols;
         var bg_count: usize = 0;
-        var fg_count: usize = 0;
         var color_fg_count: usize = 0;
         var skip_next_ri = false;
         for (0..render_cols) |col_idx| {
@@ -375,21 +398,41 @@ pub fn rebuildCells(rend: *Renderer) void {
                 continue;
             }
 
+            if (rend.ime_span) |span| {
+                if (span.overlaps(row_idx, col_idx, if (sc.wide == .wide) 2 else 1)) continue;
+            }
+
             const char = sc.codepoint;
-            if (char == ghostty_vt.kitty.graphics.unicode.placeholder) continue;
+            if (sc.invisible or char == ghostty_vt.kitty.graphics.unicode.placeholder) continue;
+
+            if (text_style.underlineDecoration(sc.underline)) |decoration| {
+                appendDecoration(&row_cache.fg, allocator, decoration, sc.wide == .wide, col_f, row_f, sc.underline_color orelse fg_color, atlas_size) catch {
+                    allocation_failed = true;
+                    break :rows;
+                };
+            }
+            if (sc.overline) {
+                appendDecoration(&row_cache.fg, allocator, .overline, sc.wide == .wide, col_f, row_f, fg_color, atlas_size) catch {
+                    allocation_failed = true;
+                    break :rows;
+                };
+            }
             if (char != 0 and char != ' ') {
                 var composed_ri_pair = false;
                 const maybe_ch: ?Character = if (sc.grapheme_len > 0)
-                    font.loadGraphemeGlyph(char, sc.grapheme[0..sc.grapheme_len])
+                    font.loadStyledGraphemeGlyph(char, sc.grapheme[0..sc.grapheme_len], sc.glyph_style)
                 else if (font.isRegionalIndicator(char)) ri: {
                     const offsets = [_]usize{ 1, 2 };
                     for (offsets) |off| {
                         const next_snap_idx = row_base + col_idx + off;
                         if (next_snap_idx < rend.snap.items.len and col_idx + off < render_cols) {
                             const next_sc = rend.snap.items[next_snap_idx];
-                            if (font.isRegionalIndicator(next_sc.codepoint)) {
+                            if (rend.ime_span) |span| {
+                                if (span.overlaps(row_idx, col_idx + off, if (next_sc.wide == .wide) 2 else 1)) continue;
+                            }
+                            if (!next_sc.invisible and font.isRegionalIndicator(next_sc.codepoint)) {
                                 const extras = [1]u21{next_sc.codepoint};
-                                const result = font.loadGraphemeGlyph(char, &extras);
+                                const result = font.loadStyledGraphemeGlyph(char, &extras, sc.glyph_style);
                                 if (result != null) {
                                     composed_ri_pair = true;
                                     skip_next_ri = true;
@@ -398,8 +441,8 @@ pub fn rebuildCells(rend: *Renderer) void {
                             }
                         }
                     }
-                    break :ri font.loadGlyph(char);
-                } else font.loadGlyph(char);
+                    break :ri font.loadStyledGlyph(char, sc.glyph_style);
+                } else font.loadStyledGlyph(char, sc.glyph_style);
                 if (maybe_ch) |ch| {
                     if (ch.region.width > 0 and ch.region.height > 0) {
                         const grid_width: f32 = if (sc.wide == .wide or composed_ri_pair) 2.0 else 1.0;
@@ -427,32 +470,48 @@ pub fn rebuildCells(rend: *Renderer) void {
                         } else {
                             const uv_val = font.glyphUV(ch.region, atlas_size);
                             const rect = cell_geometry.grayscaleGlyphRect(ch.bearing_x, ch.bearing_y, ch.size_x, ch.size_y, font.cell_baseline);
-                            if (fg_count < row_cache.fg.items.len) {
-                                row_cache.fg.items[fg_count] = .{
-                                    .grid_col = col_f,
-                                    .grid_row = row_f,
-                                    .glyph_x = rect.gx,
-                                    .glyph_y = rect.gy,
-                                    .glyph_w = rect.gw,
-                                    .glyph_h = rect.gh,
-                                    .uv_left = uv_val.u0,
-                                    .uv_top = uv_val.v0,
-                                    .uv_right = uv_val.u1,
-                                    .uv_bottom = uv_val.v1,
-                                    .r = fg_color[0],
-                                    .g = fg_color[1],
-                                    .b = fg_color[2],
-                                };
-                                fg_count += 1;
-                            }
+                            row_cache.fg.append(allocator, .{
+                                .grid_col = col_f,
+                                .grid_row = row_f,
+                                .glyph_x = rect.gx,
+                                .glyph_y = rect.gy,
+                                .glyph_w = rect.gw,
+                                .glyph_h = rect.gh,
+                                .uv_left = uv_val.u0,
+                                .uv_top = uv_val.v0,
+                                .uv_right = uv_val.u1,
+                                .uv_bottom = uv_val.v1,
+                                .r = fg_color[0],
+                                .g = fg_color[1],
+                                .b = fg_color[2],
+                            }) catch {
+                                allocation_failed = true;
+                                break :rows;
+                            };
                         }
                     }
                 }
             }
+            if (sc.strikethrough) {
+                appendDecoration(&row_cache.fg, allocator, .strikethrough, sc.wide == .wide, col_f, row_f, fg_color, atlas_size) catch {
+                    allocation_failed = true;
+                    break :rows;
+                };
+            }
         }
         row_cache.bg.items.len = bg_count;
-        row_cache.fg.items.len = fg_count;
         row_cache.color_fg.items.len = color_fg_count;
+    }
+
+    // A decorated cell can contribute multiple foreground instances.
+    if (!allocation_failed) {
+        var needed_fg: usize = 0;
+        for (rend.row_cache.items[0..render_rows]) |row| needed_fg += row.fg.items.len;
+        if (needed_fg > rend.fg_cells.items.len) {
+            rend.fg_cells.resize(allocator, needed_fg) catch {
+                allocation_failed = true;
+            };
+        }
     }
 
     if (allocation_failed) {
@@ -496,6 +555,36 @@ pub fn rebuildCells(rend: *Renderer) void {
     rend.rebuild_row_end = 0;
     rend.rebuild_generation +%= 1;
     frame_timing.endStage(.rebuild, rebuild_stage);
+}
+
+fn appendDecoration(
+    foreground: *std.ArrayListUnmanaged(Renderer.CellFg),
+    allocator: std.mem.Allocator,
+    decoration: text_style.Decoration,
+    wide: bool,
+    column: f32,
+    row: f32,
+    color: [3]f32,
+    atlas_size: f32,
+) !void {
+    const mask = font.loadDecoration(decoration, wide) orelse return;
+    const uv = font.glyphUV(mask, atlas_size);
+    const span: f32 = if (wide) 2 else 1;
+    try foreground.append(allocator, .{
+        .grid_col = column,
+        .grid_row = row,
+        .glyph_x = 0,
+        .glyph_y = 0,
+        .glyph_w = font.cell_width * span,
+        .glyph_h = font.cell_height,
+        .uv_left = uv.u0,
+        .uv_top = uv.v0,
+        .uv_right = uv.u1,
+        .uv_bottom = uv.v1,
+        .r = color[0],
+        .g = color[1],
+        .b = color[2],
+    });
 }
 
 /// Draw terminal grid from CPU cell buffers. Does NOT require the terminal
@@ -573,7 +662,7 @@ pub fn drawCells(rend: *const Renderer, window_height: f32, offset_x: f32, offse
     drawUrlUnderline(rend, window_height, offset_x, offset_y);
 
     // --- Cursor overlay from cached state ---
-    if (rend.cached_cursor_in_viewport and rend.cached_cursor_visible) {
+    if (rend.ime_span == null and rend.cached_cursor_in_viewport and rend.cached_cursor_visible) {
         // Use the pre-computed effective cursor style which already factors in
         // window focus, tab rename, split focus, and blink state.
         if (rend.cached_cursor_effective) |style| {
@@ -720,10 +809,37 @@ fn snapshotCells(rend: *Renderer, terminal: *ghostty_vt.Terminal, snapshot_all: 
                 else => {},
             }
 
+            var snap: Renderer.SnapCell = .{
+                .codepoint = cell.codepoint(),
+                .fg = undefined,
+                .bg = null,
+                .wide = @enumFromInt(@intFromEnum(cell.wide)),
+            };
             var inverse = false;
             if (cell.hasStyling()) {
                 const style = p.styles.get(p.memory, cell.style_id);
                 inverse = style.flags.inverse;
+                snap.glyph_style = .{ .bold = style.flags.bold, .italic = style.flags.italic };
+                snap.invisible = style.flags.invisible;
+                snap.overline = style.flags.overline;
+                snap.strikethrough = style.flags.strikethrough;
+                snap.underline = switch (style.flags.underline) {
+                    .none => .none,
+                    .single => .single,
+                    .double => .double,
+                    .curly => .curly,
+                    .dotted => .dotted,
+                    .dashed => .dashed,
+                };
+                snap.underline_color = switch (style.underline_color) {
+                    .none => null,
+                    .palette => |idx| font.indexToRgb(idx),
+                    .rgb => |rgb| .{
+                        @as(f32, @floatFromInt(rgb.r)) / 255.0,
+                        @as(f32, @floatFromInt(rgb.g)) / 255.0,
+                        @as(f32, @floatFromInt(rgb.b)) / 255.0,
+                    },
+                };
                 switch (style.fg_color) {
                     .none => {},
                     .palette => |idx| fg_color = font.indexToRgb(idx),
@@ -761,12 +877,8 @@ fn snapshotCells(rend: *Renderer, terminal: *ghostty_vt.Terminal, snapshot_all: 
             }
 
             if (row_base + col_idx < rend.snap.items.len) {
-                var snap: Renderer.SnapCell = .{
-                    .codepoint = cell.codepoint(),
-                    .fg = fg_color,
-                    .bg = bg_color,
-                    .wide = @enumFromInt(@intFromEnum(cell.wide)),
-                };
+                snap.fg = fg_color;
+                snap.bg = bg_color;
 
                 // Store grapheme cluster data for multi-codepoint sequences
                 // (emoji with skin tones, flags, ZWJ sequences, VS16, etc.)

@@ -35,7 +35,31 @@ const IUnknown = extern struct {
     }
 };
 
+const GlyphMask = @import("font_backend.zig").GlyphMask;
+const GlyphCoverage = @import("font_backend.zig").GlyphCoverage;
+
+const IID_IDWriteFontFace2 = GUID{
+    .Data1 = 0xd8b768ff,
+    .Data2 = 0x64bc,
+    .Data3 = 0x4e66,
+    .Data4 = .{ 0x98, 0x2b, 0xec, 0x8e, 0x87, 0xf6, 0x93, 0xf7 },
+};
+
+const IID_IDWriteRenderingParams1 = GUID{
+    .Data1 = 0x94413cf4,
+    .Data2 = 0xa6fc,
+    .Data3 = 0x4248,
+    .Data4 = .{ 0x8b, 0x50, 0x66, 0x74, 0x34, 0x8f, 0xca, 0xd3 },
+};
+
 // DirectWrite GUIDs
+const IID_IDWriteFactory2 = GUID{
+    .Data1 = 0x0439fc60,
+    .Data2 = 0xca44,
+    .Data3 = 0x4994,
+    .Data4 = .{ 0x8d, 0xee, 0x3a, 0x9a, 0xf7, 0xb7, 0x32, 0xec },
+};
+
 const IID_IDWriteFactory = GUID{
     .Data1 = 0xb859ee5a,
     .Data2 = 0xd838,
@@ -171,7 +195,7 @@ pub const IDWriteFactory = extern struct {
             DWRITE_FONT_SIMULATIONS,
             *?*IDWriteFontFace,
         ) callconv(.c) HRESULT,
-        CreateRenderingParams: *const anyopaque,
+        CreateRenderingParams: *const fn (*IDWriteFactory, *?*IDWriteRenderingParams) callconv(.c) HRESULT,
         CreateMonitorRenderingParams: *const anyopaque,
         CreateCustomRenderingParams: *const anyopaque,
         RegisterFontFileLoader: *const anyopaque,
@@ -207,6 +231,89 @@ pub const IDWriteFactory = extern struct {
     pub fn release(self: *IDWriteFactory) void {
         _ = self.vtable.Release(self);
     }
+};
+
+const IDWriteRenderingParams = extern struct {
+    vtable: *const VTable,
+
+    const VTable = extern struct {
+        base: IUnknown.VTable,
+        GetGamma: *const fn (*IDWriteRenderingParams) callconv(.c) f32,
+        GetEnhancedContrast: *const anyopaque,
+        GetClearTypeLevel: *const anyopaque,
+        GetPixelGeometry: *const anyopaque,
+        GetRenderingMode: *const anyopaque,
+    };
+};
+
+const IDWriteRenderingParams1 = extern struct {
+    vtable: *const VTable,
+
+    const VTable = extern struct {
+        base: IDWriteRenderingParams.VTable,
+        GetGrayscaleEnhancedContrast: *const fn (*IDWriteRenderingParams1) callconv(.c) f32,
+    };
+};
+
+const RenderingMode = enum(u32) {
+    default = 0,
+    aliased = 1,
+    gdi_classic = 2,
+    gdi_natural = 3,
+    natural = 4,
+    natural_symmetric = 5,
+    outline = 6,
+    _,
+};
+const MeasuringMode = enum(u32) { natural = 0 };
+const GridFitMode = enum(u32) { default = 0, disabled = 1, enabled = 2, _ };
+
+const IDWriteFactory2 = extern struct {
+    vtable: *const VTable,
+
+    const VTable = extern struct {
+        base: IDWriteFactory.VTable,
+        GetEudcFontCollection: *const anyopaque,
+        CreateCustomRenderingParams1: *const anyopaque,
+        GetSystemFontFallback: *const anyopaque,
+        CreateFontFallbackBuilder: *const anyopaque,
+        TranslateColorGlyphRun: *const anyopaque,
+        CreateCustomRenderingParams2: *const anyopaque,
+        CreateGlyphRunAnalysis2: *const fn (
+            *IDWriteFactory2,
+            *const DWRITE_GLYPH_RUN,
+            ?*const anyopaque,
+            RenderingMode,
+            MeasuringMode,
+            GridFitMode,
+            enum(u32) { grayscale = 1 },
+            f32,
+            f32,
+            *?*IDWriteGlyphRunAnalysis,
+        ) callconv(.c) HRESULT,
+    };
+
+    fn query(factory: *IDWriteFactory) ?*IDWriteFactory2 {
+        var result: ?*anyopaque = null;
+        if (factory.vtable.QueryInterface(factory, &IID_IDWriteFactory2, &result) < 0) return null;
+        return @ptrCast(@alignCast(result));
+    }
+
+    fn release(self: *IDWriteFactory2) void {
+        _ = self.vtable.base.Release(@ptrCast(self));
+    }
+};
+
+const IDWriteGlyphRunAnalysis = extern struct {
+    vtable: *const VTable,
+
+    const Texture = enum(u32) { alpha_1x1 = 0 };
+
+    const VTable = extern struct {
+        base: IUnknown.VTable,
+        GetAlphaTextureBounds: *const fn (*IDWriteGlyphRunAnalysis, Texture, *windows.RECT) callconv(.c) HRESULT,
+        CreateAlphaTexture: *const fn (*IDWriteGlyphRunAnalysis, Texture, *const windows.RECT, [*]u8, u32) callconv(.c) HRESULT,
+    };
 };
 
 pub const DWRITE_FONT_FACE_TYPE = enum(u32) {
@@ -419,7 +526,7 @@ pub const IDWriteFont = extern struct {
         AddRef: *const fn (*IDWriteFont) callconv(.c) u32,
         Release: *const fn (*IDWriteFont) callconv(.c) u32,
         // IDWriteFont
-        GetFontFamily: *const anyopaque,
+        GetFontFamily: *const fn (*IDWriteFont, *?*IDWriteFontFamily) callconv(.c) HRESULT,
         GetWeight: *const fn (*IDWriteFont) callconv(.c) DWRITE_FONT_WEIGHT,
         GetStretch: *const fn (*IDWriteFont) callconv(.c) DWRITE_FONT_STRETCH,
         GetStyle: *const fn (*IDWriteFont) callconv(.c) DWRITE_FONT_STYLE,
@@ -558,6 +665,35 @@ pub const IDWriteFontFace = extern struct {
     }
 };
 
+const IDWriteFontFace2 = extern struct {
+    vtable: *const VTable,
+
+    const VTable = extern struct {
+        base: IDWriteFontFace.VTable,
+        face1_methods: [12]*const anyopaque,
+        color_methods: [4]*const anyopaque,
+        GetRecommendedRenderingMode2: *const fn (
+            *IDWriteFontFace2,
+            f32, // Font em size in DIPs
+            f32, // Horizontal DPI
+            f32, // Vertical DPI
+            ?*const anyopaque,
+            BOOL,
+            enum(u32) { antialiased = 0 },
+            MeasuringMode,
+            ?*IDWriteRenderingParams,
+            *RenderingMode,
+            *GridFitMode,
+        ) callconv(.c) HRESULT,
+    };
+
+    fn query(face: *IDWriteFontFace) ?*IDWriteFontFace2 {
+        var result: ?*anyopaque = null;
+        if (face.vtable.QueryInterface(face, &IID_IDWriteFontFace2, &result) < 0) return null;
+        return @ptrCast(@alignCast(result));
+    }
+};
+
 pub const IDWriteTextFormat = extern struct {
     vtable: *const VTable,
 
@@ -619,6 +755,8 @@ const DWriteCreateFactoryFn = *const fn (
 /// DirectWrite font discovery system
 pub const FontDiscovery = struct {
     factory: *IDWriteFactory,
+    rasterizer: ?*IDWriteFactory2,
+    rendering_params: ?*IDWriteRenderingParams,
     system_collection: *IDWriteFontCollection,
     dwrite_dll: HMODULE,
 
@@ -646,8 +784,15 @@ pub const FontDiscovery = struct {
         const collection = try factory_ptr.getSystemFontCollection(false);
         errdefer collection.release();
 
+        var rendering_params: ?*IDWriteRenderingParams = null;
+        if (factory_ptr.vtable.CreateRenderingParams(factory_ptr, &rendering_params) < 0) {
+            rendering_params = null;
+        }
+
         return .{
             .factory = factory_ptr,
+            .rasterizer = IDWriteFactory2.query(factory_ptr),
+            .rendering_params = rendering_params,
             .system_collection = collection,
             .dwrite_dll = dwrite_dll,
         };
@@ -655,8 +800,26 @@ pub const FontDiscovery = struct {
 
     pub fn deinit(self: *FontDiscovery) void {
         self.system_collection.release();
+        if (self.rendering_params) |params| @as(*IUnknown, @ptrCast(params)).release();
+        if (self.rasterizer) |rasterizer| rasterizer.release();
         self.factory.release();
         _ = windows.kernel32.FreeLibrary(self.dwrite_dll);
+    }
+
+    pub fn glyphCoverage(self: *FontDiscovery) GlyphCoverage {
+        const params = self.rendering_params orelse return .{};
+        const unknown: *IUnknown = @ptrCast(params);
+
+        var result: GlyphCoverage = .{ .gamma = glyphGammaCoefficients(params.vtable.GetGamma(params)) };
+        var query: ?*anyopaque = null;
+        if (unknown.vtable.QueryInterface(unknown, &IID_IDWriteRenderingParams1, &query) >= 0) {
+            if (query) |pointer| {
+                const extended: *IDWriteRenderingParams1 = @ptrCast(@alignCast(pointer));
+                defer @as(*IUnknown, @ptrCast(extended)).release();
+                result.contrast = extended.vtable.GetGrayscaleEnhancedContrast(extended);
+            }
+        }
+        return result;
     }
 
     /// Find a font family by name
@@ -841,7 +1004,180 @@ pub const FontDiscovery = struct {
     }
 };
 
-/// Loaded font with metrics
+// DirectWrite coverage coefficients from Windows Terminal.
+// Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+// https://github.com/microsoft/terminal/blob/v1.25.3131.0/src/renderer/atlas/dwrite_helpers.cpp
+fn glyphGammaCoefficients(gamma: f32) [4]f32 {
+    const coefficients = [_]@Vector(4, f32){
+        .{ 0.0000, 0.0000, 0.0000, 0.0000 },
+        .{ 0.0166, -0.0807, 0.2227, -0.0751 },
+        .{ 0.0350, -0.1760, 0.4325, -0.1370 },
+        .{ 0.0543, -0.2821, 0.6302, -0.1876 },
+        .{ 0.0739, -0.3963, 0.8167, -0.2287 },
+        .{ 0.0933, -0.5161, 0.9926, -0.2616 },
+        .{ 0.1121, -0.6395, 1.1588, -0.2877 },
+        .{ 0.1300, -0.7649, 1.3159, -0.3080 },
+        .{ 0.1469, -0.8911, 1.4644, -0.3234 },
+        .{ 0.1627, -1.0170, 1.6051, -0.3347 },
+        .{ 0.1773, -1.1420, 1.7385, -0.3426 },
+        .{ 0.1908, -1.2652, 1.8650, -0.3476 },
+        .{ 0.2031, -1.3864, 1.9851, -0.3501 },
+    };
+    if (!std.math.isFinite(gamma)) return .{ 0, 0, 0, 0 };
+    const index: usize = @intFromFloat(@round(std.math.clamp(gamma, 1.0, 2.2) * 10.0) - 10.0);
+    const normalized = @as(f32, 256.0 / 255.0);
+    return coefficients[index] * @as(@Vector(4, f32), .{ normalized * normalized, normalized, normalized * normalized, normalized });
+}
+
+const NativeGlyphFace = struct {
+    face: *IDWriteFontFace,
+    em_pixels: f32 = 0,
+    mode: RenderingMode = .natural,
+    grid: GridFitMode = .enabled,
+
+    fn selectRasterMode(self: *NativeGlyphFace, params: ?*IDWriteRenderingParams, em_pixels: f32) void {
+        if (self.em_pixels == em_pixels) return;
+        self.em_pixels = em_pixels;
+        self.mode = .natural;
+        self.grid = .enabled;
+
+        const extended = IDWriteFontFace2.query(self.face) orelse return;
+        defer @as(*IUnknown, @ptrCast(extended)).release();
+        var mode: RenderingMode = .default;
+        var grid: GridFitMode = .default;
+        // The em size is already in device pixels. Use 96 DPI to avoid
+        // scaling it a second time when computing the grid-fitting mode.
+        const hr = extended.vtable.GetRecommendedRenderingMode2(
+            extended,
+            em_pixels,
+            96,
+            96,
+            null,
+            0,
+            .antialiased,
+            .natural,
+            params,
+            &mode,
+            &grid,
+        );
+        if (hr < 0) return;
+        self.mode = switch (mode) {
+            .aliased, .gdi_classic, .gdi_natural, .natural, .natural_symmetric => mode,
+            .outline => .natural_symmetric,
+            else => .natural,
+        };
+        self.grid = grid;
+    }
+};
+
+/// Windows grid fitting for outline glyphs in the selected font family.
+pub const NativeGlyphFaces = struct {
+    family: *IDWriteFontFamily,
+    faces: [4]?NativeGlyphFace,
+    weight: DWRITE_FONT_WEIGHT,
+    stretch: DWRITE_FONT_STRETCH,
+    style: DWRITE_FONT_STYLE,
+
+    pub fn init(font: *IDWriteFont) ?NativeGlyphFaces {
+        var family: ?*IDWriteFontFamily = null;
+        if (font.vtable.GetFontFamily(font, &family) < 0) return null;
+        const owned_family = family orelse return null;
+        const face = font.createFontFace() catch {
+            owned_family.release();
+            return null;
+        };
+        return .{
+            .family = owned_family,
+            .faces = .{ .{ .face = face }, null, null, null },
+            .weight = font.getWeight(),
+            .stretch = font.getStretch(),
+            .style = font.getStyle(),
+        };
+    }
+
+    pub fn deinit(self: *NativeGlyphFaces) void {
+        for (self.faces) |entry| {
+            if (entry) |face| face.face.release();
+        }
+        self.family.release();
+    }
+
+    fn getFace(self: *NativeGlyphFaces, bold: bool, italic: bool) ?*NativeGlyphFace {
+        const index = @as(usize, @intFromBool(bold)) + 2 * @as(usize, @intFromBool(italic));
+        if (self.faces[index]) |*face| return face;
+        const font = self.family.getFirstMatchingFont(
+            if (bold and @intFromEnum(self.weight) < @intFromEnum(DWRITE_FONT_WEIGHT.BOLD)) .BOLD else self.weight,
+            self.stretch,
+            if (italic and self.style == .NORMAL) .ITALIC else self.style,
+        ) catch return null;
+        defer font.release();
+        const face = font.createFontFace() catch return null;
+        self.faces[index] = .{ .face = face };
+        return &self.faces[index].?;
+    }
+
+    pub fn rasterize(
+        self: *NativeGlyphFaces,
+        discovery: *FontDiscovery,
+        alloc: Allocator,
+        codepoint: u32,
+        em_pixels: f32,
+        bold: bool,
+        italic: bool,
+        max_dimension: u32,
+    ) ?GlyphMask {
+        const factory = discovery.rasterizer orelse return null;
+        const native = self.getFace(bold, italic) orelse return null;
+        const face = native.face;
+        var indices: [1]u16 = undefined;
+        face.getGlyphIndices(&.{codepoint}, &indices) catch return null;
+        if (indices[0] == 0) return null;
+
+        const run: DWRITE_GLYPH_RUN = .{
+            .fontFace = face,
+            .fontEmSize = em_pixels,
+            .glyphCount = 1,
+            .glyphIndices = &indices,
+            .glyphAdvances = null,
+            .glyphOffsets = null,
+            .isSideways = 0,
+            .bidiLevel = 0,
+        };
+        var analysis_out: ?*IDWriteGlyphRunAnalysis = null;
+        native.selectRasterMode(discovery.rendering_params, em_pixels);
+        if (factory.vtable.CreateGlyphRunAnalysis2(factory, &run, null, native.mode, .natural, native.grid, .grayscale, 0, 0, &analysis_out) < 0) return null;
+        const analysis = analysis_out orelse return null;
+        defer @as(*IUnknown, @ptrCast(analysis)).release();
+
+        // With grayscale antialiasing the 1x1 texture contains one coverage byte per pixel.
+        var bounds: windows.RECT = undefined;
+        if (analysis.vtable.GetAlphaTextureBounds(analysis, .alpha_1x1, &bounds) < 0) return null;
+        const width = @as(i64, bounds.right) - bounds.left;
+        const height = @as(i64, bounds.bottom) - bounds.top;
+        if (width <= 0 or height <= 0 or width > max_dimension or height > max_dimension) return null;
+
+        var font_metrics: DWRITE_FONT_METRICS = undefined;
+        var glyph_metrics: [1]DWRITE_GLYPH_METRICS = undefined;
+        face.getMetrics(&font_metrics);
+        face.getDesignGlyphMetrics(&indices, &glyph_metrics) catch return null;
+        if (font_metrics.designUnitsPerEm == 0) return null;
+
+        const pixels = alloc.alloc(u8, @intCast(width * height)) catch return null;
+        if (analysis.vtable.CreateAlphaTexture(analysis, .alpha_1x1, &bounds, pixels.ptr, @intCast(pixels.len)) < 0) {
+            alloc.free(pixels);
+            return null;
+        }
+        return .{
+            .pixels = pixels,
+            .width = @intCast(width),
+            .height = @intCast(height),
+            .left = bounds.left,
+            .top = bounds.top,
+            .advance = em_pixels * @as(f32, @floatFromInt(glyph_metrics[0].advanceWidth)) / @as(f32, @floatFromInt(font_metrics.designUnitsPerEm)),
+        };
+    }
+};
+
 pub const LoadedFont = struct {
     face: *IDWriteFontFace,
     metrics: DWRITE_FONT_METRICS,

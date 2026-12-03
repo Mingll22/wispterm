@@ -9,6 +9,7 @@ const builtin = @import("builtin");
 const freetype = @import("freetype");
 const harfbuzz = @import("harfbuzz");
 const sprite = @import("sprite.zig");
+const terminal_style = @import("terminal_style.zig");
 const fallback_cache = @import("fallback_cache.zig");
 const platform_display = @import("../platform/display.zig");
 const font_backend = @import("../platform/font_backend.zig");
@@ -85,6 +86,8 @@ pub threadlocal var box_thickness: u32 = 1; // Thickness for box drawing charact
 pub threadlocal var glyph_cache: std.AutoHashMapUnmanaged(u32, Character) = .empty;
 // Grapheme cluster cache — keyed by hash of full codepoint sequence
 pub threadlocal var grapheme_cache: std.AutoHashMapUnmanaged(u64, Character) = .empty;
+const DecorationCache = [@typeInfo(terminal_style.Decoration).@"enum".fields.len][2]?FontAtlas.Region;
+threadlocal var decoration_cache: DecorationCache = @splat(@splat(null));
 pub threadlocal var glyph_face: ?freetype.Face = null;
 pub threadlocal var icon_face: ?freetype.Face = null; // Platform caption button icon font
 pub threadlocal var icon_cache: std.AutoHashMapUnmanaged(u32, Character) = .empty;
@@ -129,6 +132,7 @@ pub fn resetTitlebarGlyphCache(allocator: std.mem.Allocator) void {
 // Font fallback system
 pub threadlocal var g_ft_lib: ?freetype.Library = null;
 pub threadlocal var g_font_discovery: ?*font_backend.FontDiscovery = null;
+threadlocal var native_primary_faces: ?font_backend.NativeGlyphFaces = null;
 /// Fallback fonts, each loaded once, plus the codepoint -> font index map and
 /// the negative cache. See fallback_cache.zig.
 pub threadlocal var g_fallback_fonts: fallback_cache.FallbackCache(LoadedFallback) = .{};
@@ -500,17 +504,30 @@ fn fallbackScaleFactor(primary: freetype.Face, fallback: freetype.Face) f64 {
     const primary_metrics = measureFaceMetrics(primary);
     const fallback_metrics = measureFaceMetrics(fallback);
     const fallback_has_ideograph = (fallback.getCharIndex(0x6C34) orelse 0) != 0;
-    return fallback_cache.sizeAdjustRatio(
+    const scale = fallback_cache.sizeAdjustRatio(
         primary_metrics.ic_width,
         primary_metrics.ex_height,
         fallback_metrics.ic_width,
         fallback_metrics.ex_height,
         fallback_has_ideograph,
     );
+
+    // A Latin-only primary estimates ideograph width from its cell metrics.
+    // On Windows, keep that estimate from enlarging CJK past its requested
+    // point size. Enlarging changes TrueType grid fitting at common DPIs.
+    if (builtin.os.tag == .windows and fallback_has_ideograph and primary.getCharIndex(0x6C34) == null) {
+        return @min(scale, 1.0);
+    }
+    return scale;
 }
 
 fn glyphTargetForCodepoint(codepoint: u32) freetype.LoadFlags.Target {
-    return if (isCjkCodepoint(codepoint)) .normal else .light;
+    if (!isCjkCodepoint(codepoint)) return .light;
+
+    // Windows TrueType fonts can weaken thin horizontal strokes at certain
+    // pixel sizes with normal hinting. Use full grid fitting for CJK outlines.
+    // The caller still rasterizes into the normal antialiased atlas.
+    return if (builtin.os.tag == .windows) .mono else .normal;
 }
 
 /// Returns true if the codepoint is a Regional Indicator Symbol (used for flag emoji).
@@ -831,17 +848,24 @@ pub fn syncAtlasTexture(atlas_ptr: *?FontAtlas, texture_ptr: *gpu.Texture, modif
 // ============================================================================
 
 pub fn loadGlyph(codepoint: u32) ?Character {
-    // Check if already cached
-    if (glyph_cache.get(codepoint)) |ch| {
+    return loadStyledGlyph(codepoint, .{});
+}
+
+pub fn loadStyledGlyph(codepoint: u32, requested_style: terminal_style.Glyph) ?Character {
+    if (codepoint > 0x10ffff) return null;
+    const is_sprite = sprite.isSprite(codepoint);
+    const style: terminal_style.Glyph = if (is_sprite) .{} else requested_style;
+    const key = style.cacheKey(codepoint);
+    if (glyph_cache.get(key)) |ch| {
         return ch;
     }
 
     const alloc = AppWindow.g_allocator orelse return null;
 
     // Try sprite rendering first for special characters
-    if (sprite.isSprite(codepoint)) {
+    if (is_sprite) {
         if (loadSpriteGlyph(codepoint, alloc)) |char_data| {
-            glyph_cache.put(alloc, codepoint, char_data) catch return null;
+            glyph_cache.put(alloc, key, char_data) catch return null;
             return char_data;
         }
     }
@@ -853,14 +877,27 @@ pub fn loadGlyph(codepoint: u32) ?Character {
     var glyph_index = primary_face.getCharIndex(codepoint) orelse 0;
     var face_to_use = primary_face;
 
+    if (glyph_index != 0) {
+        if (native_primary_faces) |*faces| {
+            if (loadNativeGlyph(faces, codepoint, style, alloc)) |char_data| {
+                glyph_cache.put(alloc, key, char_data) catch return null;
+                return char_data;
+            }
+        }
+    }
+
     // If glyph is missing (index 0), try to find a fallback font
     if (glyph_index == 0) {
-        if (findOrLoadFallbackFace(codepoint, alloc)) |fallback| {
-            const fallback_index = fallback.getCharIndex(codepoint) orelse 0;
-            if (fallback_index != 0) {
-                glyph_index = fallback_index;
-                face_to_use = fallback;
+        if (findOrLoadFallback(codepoint, alloc)) |index| {
+            const fallback = &g_fallback_fonts.at(index).font;
+            if (isCjkCodepoint(codepoint) and !fallback.face.hasColor() and fallback.native_faces != null) {
+                if (loadNativeGlyph(&fallback.native_faces.?, codepoint, style, alloc)) |char_data| {
+                    glyph_cache.put(alloc, key, char_data) catch return null;
+                    return char_data;
+                }
             }
+            glyph_index = fallback.face.getCharIndex(codepoint) orelse 0;
+            face_to_use = fallback.face;
         }
     }
 
@@ -876,6 +913,7 @@ pub fn loadGlyph(codepoint: u32) ?Character {
         .color = is_color_face,
         .no_autohint = true,
     }) catch return null;
+    synthesizeGlyphStyle(face_to_use, style);
     face_to_use.renderGlyph(if (isCjkCodepoint(codepoint)) .normal else .light) catch return null;
 
     const glyph = face_to_use.handle.*.glyph;
@@ -908,7 +946,7 @@ pub fn loadGlyph(codepoint: u32) ?Character {
             .is_color = true,
         };
 
-        glyph_cache.put(alloc, codepoint, char_data) catch return null;
+        glyph_cache.put(alloc, key, char_data) catch return null;
         return char_data;
     }
 
@@ -934,16 +972,71 @@ pub fn loadGlyph(codepoint: u32) ?Character {
     };
 
     // Store in cache
-    glyph_cache.put(alloc, codepoint, char_data) catch return null;
+    glyph_cache.put(alloc, key, char_data) catch return null;
 
     return char_data;
+}
+
+fn loadNativeGlyph(
+    faces: *font_backend.NativeGlyphFaces,
+    codepoint: u32,
+    style: terminal_style.Glyph,
+    alloc: std.mem.Allocator,
+) ?Character {
+    const discovery = g_font_discovery orelse return null;
+    const em_pixels = @as(f32, @floatFromInt(g_font_size)) * @as(f32, @floatFromInt(g_dpi)) / 72.0;
+    const mask = faces.rasterize(discovery, alloc, codepoint, em_pixels, style.bold, style.italic, MAX_GLYPH_DIM) orelse return null;
+    defer alloc.free(mask.pixels);
+    const region = packBitmapIntoAtlas(&g_atlas, alloc, mask.width, mask.height, mask.pixels.ptr, @intCast(mask.width), false) orelse return null;
+    return .{
+        .region = region,
+        .size_x = @intCast(mask.width),
+        .size_y = @intCast(mask.height),
+        .bearing_x = mask.left,
+        .bearing_y = -mask.top,
+        .advance = @intFromFloat(@round(mask.advance * 64.0)),
+        .valid = true,
+    };
+}
+
+/// Keep the selected face, its fallback and the terminal advance. Synthesis
+/// touches only this loaded glyph slot, before it is rasterized into the atlas.
+fn synthesizeGlyphStyle(face: freetype.Face, style: terminal_style.Glyph) void {
+    const glyph = face.handle.*.glyph;
+    if (face.hasColor() or glyph.*.format != freetype.c.FT_GLYPH_FORMAT_OUTLINE) return;
+    if (style.italic and face.handle.*.style_flags & freetype.c.FT_STYLE_FLAG_ITALIC == 0)
+        freetype.c.FT_GlyphSlot_Oblique(glyph);
+    if (style.bold and face.handle.*.style_flags & freetype.c.FT_STYLE_FLAG_BOLD == 0)
+        freetype.c.FT_GlyphSlot_Embolden(glyph);
+}
+
+pub fn loadDecoration(decoration: terminal_style.Decoration, wide: bool) ?FontAtlas.Region {
+    const entry = &decoration_cache[@intFromEnum(decoration)][@intFromBool(wide)];
+    if (entry.*) |region| return region;
+    const allocator = AppWindow.g_allocator orelse return null;
+    const width: usize = @intFromFloat(cell_width);
+    const height: usize = @intFromFloat(cell_height);
+    const span: usize = if (wide) 2 else 1;
+    const stride = width * span;
+    if (width == 0 or height == 0 or stride > MAX_GLYPH_DIM or height > MAX_GLYPH_DIM) return null;
+    const pixels = allocator.alloc(u8, stride * height) catch return null;
+    defer allocator.free(pixels);
+    @memset(pixels, 0);
+    terminal_style.paintDecoration(pixels, width, span, height, @intFromFloat(cell_baseline), box_thickness, decoration);
+    entry.* = packBitmapIntoAtlas(&g_atlas, allocator, @intCast(stride), @intCast(height), pixels.ptr, @intCast(stride), false);
+    return entry.*;
 }
 
 /// Load a glyph for a grapheme cluster (multi-codepoint emoji) using HarfBuzz shaping.
 /// The cluster is: base_cp followed by extra_cps[0..extra_len].
 /// HarfBuzz shapes the sequence into the correct glyph (flags, skin tones, ZWJ, VS16, etc.)
 pub fn loadGraphemeGlyph(base_cp: u21, extra_cps: []const u21) ?Character {
-    const hash = graphemeHash(base_cp, extra_cps);
+    return loadStyledGraphemeGlyph(base_cp, extra_cps, .{});
+}
+
+pub fn loadStyledGraphemeGlyph(base_cp: u21, extra_cps: []const u21, style: terminal_style.Glyph) ?Character {
+    const flags: u2 = @bitCast(style);
+    const hash = std.hash.Wyhash.hash(graphemeHash(base_cp, extra_cps), &.{flags});
 
     // Check grapheme cache first
     if (grapheme_cache.get(hash)) |ch| {
@@ -1051,6 +1144,7 @@ pub fn loadGraphemeGlyph(base_cp: u21, extra_cps: []const u21) ?Character {
         .color = is_color_face,
         .no_autohint = true,
     }) catch return null;
+    synthesizeGlyphStyle(face_to_use, style);
     face_to_use.renderGlyph(if (isCjkCodepoint(@intCast(base_cp))) .normal else .light) catch return null;
 
     const glyph = face_to_use.handle.*.glyph;
@@ -1106,10 +1200,16 @@ pub fn loadGraphemeGlyph(base_cp: u21, extra_cps: []const u21) ?Character {
 }
 
 pub fn loadSpriteGlyph(codepoint: u32, alloc: std.mem.Allocator) ?Character {
+    // Windows Terminal sizes its box drawing strokes from the cell width.
+    // Keep underline and other sprite metrics tied to the configured font.
+    const thickness = if (builtin.os.tag == .windows and codepoint >= 0x2500 and codepoint <= 0x257f)
+        @max(1, @as(u32, @intFromFloat(@round(cell_width / 6.0))))
+    else
+        box_thickness;
     const metrics = sprite.Metrics{
         .cell_width = @intFromFloat(cell_width),
         .cell_height = @intFromFloat(cell_height),
-        .box_thickness = box_thickness,
+        .box_thickness = thickness,
     };
 
     var result = sprite.renderSprite(alloc, codepoint, metrics) catch return null;
@@ -1332,6 +1432,7 @@ pub fn loadBellEmoji() ?BellCache {
 pub const LoadedFallback = struct {
     face: freetype.Face,
     hb_font: ?harfbuzz.Font = null,
+    native_faces: ?font_backend.NativeGlyphFaces = null,
     data: ?[]u8 = null,
 
     pub fn hasCodepoint(self: *const LoadedFallback, codepoint: u32) bool {
@@ -1342,6 +1443,7 @@ pub const LoadedFallback = struct {
         // The HarfBuzz font references the FreeType face, and FreeType
         // borrows the sfnt buffer: release in that order.
         if (self.hb_font) |*hf| hf.destroy();
+        if (self.native_faces) |*faces| faces.deinit();
         self.face.deinit();
         if (self.data) |data| allocator.free(data);
         self.* = undefined;
@@ -1461,6 +1563,9 @@ fn useFallbackCandidate(
             const entry = g_fallback_fonts.at(index);
             if (!entry.font.hasCodepoint(codepoint)) return null;
             if (configured) entry.configured = true;
+            if (isCjkCodepoint(codepoint) and entry.font.native_faces == null) {
+                entry.font.native_faces = font_backend.NativeGlyphFaces.init(font);
+            }
             return index;
         }
     }
@@ -1471,6 +1576,7 @@ fn useFallbackCandidate(
         loaded.deinit(alloc);
         return null;
     }
+    if (isCjkCodepoint(codepoint)) loaded.native_faces = font_backend.NativeGlyphFaces.init(font);
     return g_fallback_fonts.add(alloc, loaded, identity, configured) catch {
         loaded.deinit(alloc);
         return null;
@@ -1580,10 +1686,19 @@ fn hbFallbackFontCount() usize {
 // Font init / cleanup
 // ============================================================================
 
-/// Preload common character ranges
-pub fn preloadCharacters(face: freetype.Face) void {
-    // Store face for later on-demand loading
+pub fn deinitPrimaryFace() void {
+    if (native_primary_faces) |*faces| faces.deinit();
+    native_primary_faces = null;
+    if (glyph_face) |face| face.deinit();
+    glyph_face = null;
+}
+
+/// Preload common character ranges.
+pub fn preloadCharacters(face: freetype.Face, family: []const u8, weight: font_backend.FontWeight) void {
     glyph_face = face;
+    if (!face.hasColor()) {
+        native_primary_faces = font_backend.primaryGlyphFaces(g_font_discovery, family, weight);
+    }
 
     // Create HarfBuzz font from primary FreeType face for grapheme cluster shaping
     if (g_hb_font) |*hf| hf.destroy();
@@ -1609,7 +1724,9 @@ pub fn preloadCharacters(face: freetype.Face) void {
             }
         }
         if (max_advance > 0) {
-            cell_width = @floatCast(max_advance);
+            // DirectWrite keeps design advances fractional. Terminal cells on
+            // Windows need pixel-aligned edges to avoid sampling atlas gaps.
+            cell_width = @floatCast(if (native_primary_faces != null) @round(max_advance) else max_advance);
         }
     }
 
@@ -1750,6 +1867,7 @@ pub fn memoryStats() MemoryStats {
 
 /// Clear all GPU textures from the glyph cache and reset it.
 pub fn clearGlyphCache(allocator: std.mem.Allocator) void {
+    decoration_cache = @splat(@splat(null));
     glyph_cache.deinit(allocator);
     glyph_cache = .empty;
     grapheme_cache.deinit(allocator);

@@ -7529,7 +7529,7 @@ fn reloadFontFaces(
 ) bool {
     const new_face = font.loadFontFromConfig(allocator, family, weight, font_size, ft_lib) orelse return false;
 
-    if (font.glyph_face) |old| old.deinit();
+    font.deinitPrimaryFace();
     font.clearGlyphCache(allocator);
     font.clearFallbackFaces(allocator);
     font.g_bell_cache = null;
@@ -7537,7 +7537,7 @@ fn reloadFontFaces(
     font.g_bell_emoji_face = null;
 
     font.g_font_size = font_size;
-    font.preloadCharacters(new_face);
+    font.preloadCharacters(new_face, family, weight);
 
     rebuildTitlebarFont(allocator, family, weight, uiFontSize(font_size), ft_lib);
     rebuildIconFont(allocator, ft_lib);
@@ -7690,21 +7690,13 @@ pub fn resetCursorBlink() void {
     g_last_blink_time = std.time.milliTimestamp();
 }
 
-// Cached cursor sampling state for the IME caret. TUIs (e.g. Claude Code)
-// emit cursor save/restore sequences many times per second to animate a
-// status line; the render-loop sampler would otherwise catch the cursor
-// mid-animation and re-anchor the IME popup / inline preedit on the wrong row.
-threadlocal var g_ime_caret_tracker: ime_caret.StabilityTracker = .{};
-
-const ImeCaretSource = ime_caret.Source;
-
-const ImeCaret = struct {
-    x: usize,
-    y: usize,
-    source: ImeCaretSource,
-};
-
 fn syncImeCaretPosition(win: *window_backend.Window, split_count: usize) void {
+    const ime = &g_appwindow_state.ime;
+    cell_renderer.ime_composition = null;
+    ime.display = .overlay;
+    defer {
+        if (ime.display == .overlay) ime.surface = null;
+    }
     if (overlays.btwConversationSession()) |session| {
         if (win.ime_composing) return;
         const size = window_backend.clientSize(win);
@@ -7762,139 +7754,63 @@ fn syncImeCaretPosition(win: *window_backend.Window, split_count: usize) void {
     }
 
     const surface = activeSurface() orelse return;
+    ime.display = .hidden;
+    const surface_id: *const anyopaque = surface;
+    if (ime.surface != surface_id) {
+        ime.surface = surface_id;
+        ime.tracker = .{};
+        ime.composing = false;
+    }
 
-    // Once the IME starts composing, keep the candidate window and inline
-    // preedit anchored to the last stable position. TUIs can repaint status
-    // areas while composing, and moving the OS IME window mid-composition is
-    // more disruptive than waiting for the next composition session.
-    if (win.ime_composing) return;
-
-    var caret: ImeCaret = undefined;
-    {
+    const cols, const rows, const sample = blk: {
         surface.render_state.mutex.lock();
         defer surface.render_state.mutex.unlock();
-        caret = imeCaretFromSurfaceLocked(surface);
-    }
-
-    // Require two consecutive frames at the same terminal-cursor position
-    // before committing, so single-frame transients during status-line
-    // animations are skipped. Visual inverse carets are app-drawn stable cells
-    // (some TUIs hide the terminal cursor and draw one this way), so accept
-    // them immediately.
-    if (g_ime_caret_tracker.commit(.{
-        .x = @intCast(caret.x),
-        .y = @intCast(caret.y),
-        .source = caret.source,
-    }) == null) return;
-
-    const pad = surface.getPadding();
-    const cell_w = font.cell_width;
-    const cell_h = font.cell_height;
-
-    var origin_x: f32 = titlebar.sidebarWidth();
-    var origin_y: f32 = currentTitlebarHeight();
-    if (split_count > 1) {
-        for (0..split_layout.g_split_rect_count) |i| {
-            const rect = split_layout.g_split_rects[i];
-            if (rect.surface()) |s| {
-                if (s == surface) {
-                    origin_x = @floatFromInt(rect.x);
-                    origin_y = @floatFromInt(rect.y);
-                    break;
-                }
-            }
+        const terminal = &surface.terminal;
+        if (terminal.screens.active.pages.viewport != .active) {
+            ime.tracker = .{};
+            ime.composing = false;
+            return;
         }
-    }
-    const px = ime_caret.pixelPosition(caret.x, caret.y, origin_x, origin_y, pad.left, pad.top, cell_w, cell_h);
-    window_backend.setImeCaret(
-        win,
-        @intFromFloat(@round(px.x)),
-        @intFromFloat(@round(px.y)),
-        @intFromFloat(@max(1.0, @round(cell_h))),
-    );
-}
-
-fn imeCaretFromSurfaceLocked(surface: *Surface) ImeCaret {
-    const terminal = &surface.terminal;
-    const screen = terminal.screens.active;
-
-    var caret: ImeCaret = .{
-        .x = screen.cursor.x,
-        .y = screen.cursor.y,
-        .source = .terminal_cursor,
+        break :blk .{
+            terminal.cols,
+            terminal.rows,
+            if (!win.ime_composing or !ime.composing or ime.tracker.committed.x < 0)
+                ime_caret.terminalSample(terminal)
+            else
+                null,
+        };
     };
+    ime.composing = win.ime_composing;
+    if (rows == 0 or cols == 0) return;
+    if (sample) |point| {
+        _ = ime.tracker.commit(point);
+    }
+    // Keep the stable grid cell during composition. Convert it to pixels
+    // again so changes to padding, splits or sidebar geometry are respected.
+    const caret = if (ime.tracker.committed.x >= 0)
+        ime.tracker.committed
+    else
+        sample orelse return;
+    const row: usize = @min(@as(usize, @intCast(caret.y)), rows - 1);
+    var col: usize = @min(@as(usize, @intCast(caret.x)), cols - 1);
 
-    // Match the renderer: translate the cursor's page pin to a visible
-    // viewport row. `screen.cursor.y` can be misleading when scrollback or
-    // alternate screen page pins are involved.
-    var cursor_row_it = screen.pages.rowIterator(.right_down, .{ .viewport = .{} }, null);
-    var cursor_row_idx: usize = 0;
-    while (cursor_row_it.next()) |row_pin| : (cursor_row_idx += 1) {
-        if (@as(?*anyopaque, row_pin.node) == @as(?*anyopaque, screen.cursor.page_pin.node) and
-            row_pin.y == screen.cursor.page_pin.y)
-        {
-            caret.y = cursor_row_idx;
-            break;
+    for (split_layout.g_split_rects[0..split_count]) |rect| {
+        if (rect.surface() != surface) continue;
+        if (ime_caret.fitPreedit(window_backend.imePreeditText(win), row, col, cols, cell_renderer.imeCellWidth)) |preedit| {
+            col = preedit.span.start;
+            cell_renderer.ime_composition = .{ .surface = surface, .span = preedit.span };
+            ime.display = .{ .terminal = preedit.text };
         }
+        const origin = split_layout.gridOrigin(rect, surface.getPadding());
+        const px = ime_caret.pixelPosition(col, row, @floatFromInt(origin.x), @floatFromInt(origin.y), 0, 0, font.cell_width, font.cell_height);
+        window_backend.setImeCaret(
+            win,
+            @intFromFloat(@round(px.x)),
+            @intFromFloat(@round(px.y)),
+            @intFromFloat(@max(1.0, @round(font.cell_height))),
+        );
+        break;
     }
-
-    if (!terminal.modes.get(.cursor_visible)) {
-        if (visualInverseImeCaretLocked(surface, caret)) |visual| return visual;
-    }
-
-    return caret;
-}
-
-fn visualInverseImeCaretLocked(surface: *Surface, anchor: ImeCaret) ?ImeCaret {
-    const terminal = &surface.terminal;
-    const screen = terminal.screens.active;
-    const render_cols = @as(usize, terminal.cols);
-    var best: ?ImeCaret = null;
-    var best_point: ?ime_caret.Point = null;
-    const anchor_point: ime_caret.Point = .{ .x = anchor.x, .y = anchor.y };
-
-    var row_it = screen.pages.rowIterator(.right_down, .{ .viewport = .{} }, null);
-    var row_idx: usize = 0;
-    while (row_it.next()) |row_pin| : (row_idx += 1) {
-        const p = &row_pin.node.data;
-        const rac = row_pin.rowAndCell();
-        const page_cells = p.getCells(rac.row);
-        const num_cols = @min(page_cells.len, render_cols);
-
-        var col: usize = 0;
-        while (col < num_cols) {
-            if (!isInverseBlankImeCell(p, &page_cells[col])) {
-                col += 1;
-                continue;
-            }
-
-            const run_start = col;
-            while (col < num_cols and isInverseBlankImeCell(p, &page_cells[col])) : (col += 1) {}
-            const run_len = col - run_start;
-            if (run_len <= 2) {
-                const point: ime_caret.Point = .{ .x = run_start, .y = row_idx };
-                if (!ime_caret.isBetterCandidate(anchor_point, best_point, point)) continue;
-                best = .{
-                    .x = run_start,
-                    .y = row_idx,
-                    .source = .visual_inverse,
-                };
-                best_point = point;
-            }
-        }
-    }
-
-    return best;
-}
-
-fn isInverseBlankImeCell(p: anytype, cell: anytype) bool {
-    const cp = cell.codepoint();
-    if (cp != 0 and cp != ' ') return false;
-    const wide = @intFromEnum(cell.wide);
-    if (wide == 2 or wide == 3) return false;
-    if (!cell.hasStyling()) return false;
-    const style = p.styles.get(p.memory, cell.style_id);
-    return style.flags.inverse;
 }
 
 fn syncAiChatImeCaret(win: *window_backend.Window, session: *ai_chat.Session, chat_x: f32, chat_w: f32) void {
@@ -7933,14 +7849,22 @@ fn syncAiChatImeCaret(win: *window_backend.Window, session: *ai_chat.Session, ch
 
 fn renderImePreedit(win: *window_backend.Window, fb_width: i32, fb_height: i32) void {
     _ = fb_width;
-    const text = window_backend.imePreeditText(win);
+    const text = switch (g_appwindow_state.ime.display) {
+        .overlay => window_backend.imePreeditText(win),
+        .hidden => return,
+        .terminal => |text| text,
+    };
     if (text.len == 0) return;
 
-    var view = std.unicode.Utf8View.init(text) catch return;
+    const view = std.unicode.Utf8View.init(text) catch return;
     var count_it = view.iterator();
     var cells: usize = 0;
-    while (count_it.nextCodepoint()) |_| cells += 1;
+    while (count_it.nextCodepoint()) |cp| {
+        cells += cell_renderer.imeCellWidth(cp);
+        _ = font.loadGlyph(cp);
+    }
     if (cells == 0) return;
+    font.syncAtlasTexture(&font.g_atlas, &font.g_atlas_texture, &font.g_atlas_modified);
 
     const x = @as(f32, @floatFromInt(win.ime_caret_x));
     const y = @as(f32, @floatFromInt(@max(0, fb_height - win.ime_caret_y - win.ime_caret_height)));
@@ -7953,12 +7877,11 @@ fn renderImePreedit(win: *window_backend.Window, fb_width: i32, fb_height: i32) 
     ui_pipeline.fillQuad(x, y, width, height, bg);
     ui_pipeline.fillQuad(x, y, width, @max(1.0, @as(f32, @floatFromInt(font.box_thickness))), g_theme.cursor_color);
 
-    view = std.unicode.Utf8View.init(text) catch return;
     var it = view.iterator();
     var cursor_x = x;
     while (it.nextCodepoint()) |cp| {
-        cell_renderer.renderChar(@intCast(cp), cursor_x, y, fg);
-        cursor_x += font.cell_width;
+        cell_renderer.renderChar(cp, cursor_x, y, fg);
+        cursor_x += @as(f32, @floatFromInt(cell_renderer.imeCellWidth(cp))) * font.cell_width;
     }
 }
 
@@ -8365,7 +8288,7 @@ fn runMainLoop(self: *AppWindow) !void {
 
     ui_pipeline.init();
     cell_pipeline.init();
-    font.preloadCharacters(face);
+    font.preloadCharacters(face, requested_font, requested_weight);
 
     rebuildTitlebarFont(allocator, requested_font, requested_weight, uiFontSize(font_size), ft_lib);
     _ = syncWindowTitlebarHeight(&backend_window);
@@ -8381,8 +8304,7 @@ fn runMainLoop(self: *AppWindow) !void {
         }
 
         // Clean up the current font face (may have been replaced by hot-reload)
-        if (font.glyph_face) |f| f.deinit();
-        font.glyph_face = null;
+        font.deinitPrimaryFace();
         // Clean up glyph cache and atlas
         font.clearGlyphCache(allocator);
         font.clearFallbackFaces(allocator);
