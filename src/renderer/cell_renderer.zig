@@ -20,6 +20,16 @@ const image_renderer = @import("image_renderer.zig");
 const cell_geometry = @import("cell_geometry.zig");
 const text_style = @import("../font/terminal_style.zig");
 const frame_timing = @import("../appwindow/frame_timing.zig");
+const ime_caret = @import("../ime_caret.zig");
+
+pub const ImeComposition = struct { surface: *Surface, span: ime_caret.Span };
+pub threadlocal var ime_composition: ?ImeComposition = null;
+
+pub fn imeCellWidth(codepoint: u21) usize {
+    if (codepoint < 0x20) return 0;
+    if (codepoint < 0x80) return 1;
+    return @intCast(@max(0, @import("uucode").get(.width, codepoint)));
+}
 
 const Character = font.Character;
 const Selection = Surface.Selection;
@@ -112,6 +122,11 @@ pub fn updateTerminalCells(rend: *Renderer, terminal: *ghostty_vt.Terminal) bool
 
     const screen = terminal.screens.active;
     const viewport_active = screen.pages.viewport == .active;
+    const previous_ime_span = rend.ime_span;
+    rend.ime_span = if (ime_composition) |ime|
+        (if (viewport_active and ime.surface == rend.surface) ime.span else null)
+    else
+        null;
     const selection_active = currentRenderSelection().active;
     const viewport_pin = screen.pages.getTopLeft(.viewport);
     rend.cached_viewport_offset = AppWindow.input.viewportOffsetForSurfaceLocked(rend.surface);
@@ -184,6 +199,15 @@ pub fn updateTerminalCells(rend: *Renderer, terminal: *ghostty_vt.Terminal) bool
                 if (!snapshot_rows_only) dirty_row_start = dirty_row_idx;
                 snapshot_rows_only = true;
                 dirty_row_end = dirty_row_idx + 1;
+            }
+        }
+        if (!std.meta.eql(previous_ime_span, rend.ime_span)) {
+            for ([_]?ime_caret.Span{ previous_ime_span, rend.ime_span }) |maybe_span| {
+                const span = maybe_span orelse continue;
+                if (span.row >= terminal.rows) continue;
+                dirty_row_start = if (snapshot_rows_only) @min(dirty_row_start, span.row) else span.row;
+                dirty_row_end = @max(dirty_row_end, span.row + 1);
+                snapshot_rows_only = true;
             }
         }
         if (snapshot_rows_only) break :blk true;
@@ -374,6 +398,10 @@ pub fn rebuildCells(rend: *Renderer) void {
                 continue;
             }
 
+            if (rend.ime_span) |span| {
+                if (span.overlaps(row_idx, col_idx, if (sc.wide == .wide) 2 else 1)) continue;
+            }
+
             const char = sc.codepoint;
             if (sc.invisible or char == ghostty_vt.kitty.graphics.unicode.placeholder) continue;
 
@@ -399,6 +427,9 @@ pub fn rebuildCells(rend: *Renderer) void {
                         const next_snap_idx = row_base + col_idx + off;
                         if (next_snap_idx < rend.snap.items.len and col_idx + off < render_cols) {
                             const next_sc = rend.snap.items[next_snap_idx];
+                            if (rend.ime_span) |span| {
+                                if (span.overlaps(row_idx, col_idx + off, if (next_sc.wide == .wide) 2 else 1)) continue;
+                            }
                             if (!next_sc.invisible and font.isRegionalIndicator(next_sc.codepoint)) {
                                 const extras = [1]u21{next_sc.codepoint};
                                 const result = font.loadStyledGraphemeGlyph(char, &extras, sc.glyph_style);
@@ -631,7 +662,7 @@ pub fn drawCells(rend: *const Renderer, window_height: f32, offset_x: f32, offse
     drawUrlUnderline(rend, window_height, offset_x, offset_y);
 
     // --- Cursor overlay from cached state ---
-    if (rend.cached_cursor_in_viewport and rend.cached_cursor_visible) {
+    if (rend.ime_span == null and rend.cached_cursor_in_viewport and rend.cached_cursor_visible) {
         // Use the pre-computed effective cursor style which already factors in
         // window focus, tab rename, split focus, and blink state.
         if (rend.cached_cursor_effective) |style| {

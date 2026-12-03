@@ -29,8 +29,8 @@ const monoliths = [_]Frozen{
     // and moved the Copilot resize flags into `right_dock.Interaction`;
     // overlays.zig folded the subagent profile name buffer/len pair into one struct;
     // session.zig folded its six tool-snapshot threadlocals into `ToolSnapshotState`.
-    .{ .name = "AppWindow.zig", .source = @embedFile("../AppWindow.zig"), .ceiling = 64 },
-    .{ .name = "input.zig", .source = @embedFile("../input.zig"), .ceiling = 36 },
+    .{ .name = "AppWindow.zig", .source = @embedFile("../AppWindow.zig"), .ceiling = 63 },
+    .{ .name = "input.zig", .source = @embedFile("../input.zig"), .ceiling = 32 },
     .{ .name = "renderer/overlays.zig", .source = @embedFile("../renderer/overlays.zig"), .ceiling = 21 },
     .{ .name = "assistant/conversation/session.zig", .source = @embedFile("../assistant/conversation/session.zig"), .ceiling = 8 },
 };
