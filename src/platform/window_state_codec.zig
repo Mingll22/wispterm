@@ -28,6 +28,7 @@ pub const PersistedState = struct {
     y: ?i32 = null,
     width: ?i32 = null,
     height: ?i32 = null,
+    maximized: bool = false,
     // Quake-mode drop-down outer frame (screen coords). Distinct from the
     // windowed geometry above because quake persists an *outer* frame while the
     // windowed path stores outer-position + framebuffer-size; mixing them would
@@ -98,6 +99,8 @@ pub fn parse(data: []const u8) PersistedState {
             state.width = std.fmt.parseInt(i32, val, 10) catch null;
         } else if (std.mem.eql(u8, key, "window-height")) {
             state.height = std.fmt.parseInt(i32, val, 10) catch null;
+        } else if (std.mem.eql(u8, key, "window-maximized")) {
+            state.maximized = std.mem.eql(u8, val, "1");
         } else if (std.mem.eql(u8, key, "quake-x")) {
             state.quake_x = std.fmt.parseInt(i32, val, 10) catch null;
         } else if (std.mem.eql(u8, key, "quake-y")) {
@@ -137,6 +140,7 @@ pub fn format(buf: []u8, state: PersistedState) ![]const u8 {
     if (state.y) |y| len += (try std.fmt.bufPrint(buf[len..], "window-y = {d}\n", .{y})).len;
     if (state.width) |w| len += (try std.fmt.bufPrint(buf[len..], "window-width = {d}\n", .{w})).len;
     if (state.height) |h| len += (try std.fmt.bufPrint(buf[len..], "window-height = {d}\n", .{h})).len;
+    if (state.maximized) len += (try std.fmt.bufPrint(buf[len..], "window-maximized = 1\n", .{})).len;
     if (state.quake_x) |x| len += (try std.fmt.bufPrint(buf[len..], "quake-x = {d}\n", .{x})).len;
     if (state.quake_y) |y| len += (try std.fmt.bufPrint(buf[len..], "quake-y = {d}\n", .{y})).len;
     if (state.quake_width) |w| len += (try std.fmt.bufPrint(buf[len..], "quake-width = {d}\n", .{w})).len;

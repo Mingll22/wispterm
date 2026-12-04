@@ -78,7 +78,7 @@ feishu-app-secret = your-app-secret
 | `keybind`                   | defaults   | Configure an application or scoped workbench shortcut. Repeat it as needed. Syntax: `keybind = [scope:]modifier+key=action` or `keybind = global:modifier+key=action`; use `keybind = clear` before custom bindings to remove all defaults. |
 | `scrollback-limit`          | `10000000` | Scrollback buffer limit in bytes                                                                                                                                                                                        |
 | `url-open-mode`             | `embedded` | Where web URLs open: `embedded` uses the right-side browser panel when available (WebView2 on Windows, WKWebView on macOS), while `system-browser` always opens the system default browser. SSH loopback URLs keep local port forwards alive for either mode. |
-| `restore-tabs-on-startup`   | `false`    | Persist tab/split layout and replayable Pi JSONL session paths to the platform config directory (`session.json`) on close and rebuild them on next launch. SSH passwords are never persisted; reconnects re-prompt. CLI overrides (`--working-directory`) take precedence and skip restore. |
+| `restore-tabs-on-startup`   | `false`    | Restore the last window's workspace on startup. Saves tab order, split layout and focus, supported agent sessions, and maximized state on normal close. A configured `working-directory` supplies the initial shell directory. An explicit `--working-directory` takes precedence over restore. See [restoring Codex CLI panes](#restoring-codex-cli-panes-on-windows). |
 | `auto-update`               | `download` | Same key and values as Ghostty. `off`: never check by itself. `check`: check GitHub Releases after startup and show a prompt when a newer version is out. `download`: also download and verify it in the background. On a signed Windows portable install, the titlebar then shows an **Update** button that restarts into the new version (after a confirmation), and quitting installs it, so the next launch runs it. Elsewhere `download` behaves like `check`. |
 | `auto-update-check`         | `true`     | Older spelling: `false` turns updates off, like `auto-update = off`.                                                                                                                                                     |
 | `config-file`               | *(none)*   | Include another config file (prefix with `?` to make optional)                                                                                                                                                          |
@@ -124,6 +124,42 @@ feishu-app-secret = your-app-secret
 | `ssh-advertise-terminal-capabilities` | `false` | Ask OpenSSH to advertise `TERM_PROGRAM=ghostty` and `COLORTERM=truecolor` to the remote SSH session. The server must accept these environment requests. |
 | `windows-conpty`            | `auto`     | Windows console host: `auto` prefers the bundled modern ConPTY when `conpty.dll` + `OpenConsole.exe` sit next to `wispterm.exe` (shipped in every Windows package; restores TUI mouse reporting that the in-box ConPTY drops); `system` forces the OS in-box ConPTY. |
 | `wispterm-d3d-present`      | `true`     | Windows: present frames via a DXGI flip-model swapchain. Set `false` to force the classic GDI presenter (useful on weak integrated GPUs; since v1.19.1 affected machines also switch automatically).                    |
+
+## Restoring Codex CLI panes on Windows
+
+Set `restore-tabs-on-startup = true` and close WispTerm normally. It saves the
+last window's tab order, split sizes, focus and working directories. WSL panes
+also save their distribution. Codex conversations opened from WSL AI History
+resume by their saved session ID.
+
+To remember Codex sessions started directly inside a WSL shell, add
+`tools/wispterm_codex_hook.py` as a command hook in your
+[Codex hooks configuration](https://developers.openai.com/codex/hooks). Register
+the command for both `SessionStart` and `SessionEnd`, keeping any existing
+handlers. Use the absolute path to the script inside the WSL distribution.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "python3 /path/to/wispterm/tools/wispterm_codex_hook.py" }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "python3 /path/to/wispterm/tools/wispterm_codex_hook.py" }] }
+    ]
+  }
+}
+```
+
+If a hook configuration belongs to a named Codex profile, pass that name to
+the script. For example, add `code` as the last argument in both hook commands.
+Use Codex's hook review workflow to enable the handlers. The script writes
+the session ID to the hosting pane and sends no output to the model.
+
+WispTerm resumes the saved conversation in the same pane. Unsaved composer
+text and live background processes are lost when the terminal closes. Windows
+native and SSH Codex panes restore as shells. The session file stores the
+references and layout; the conversation remains in Codex history.
 
 ## Clipboard Behavior with tmux
 
@@ -255,7 +291,7 @@ around the executable path:
 shell = "C:\Program Files\Git\bin\bash.exe" --login -i
 ```
 
-Do not use single quotes, and do not write Windows backslashes as `\\`. WispTerm
+Do not use single quotes, and do not write Windows backslashes as `\`. WispTerm
 config is not JSON, so single quotes and doubled backslashes are treated as
 literal characters:
 
@@ -346,7 +382,7 @@ lives in WispTerm instead of being re-aliased on every machine you connect to.
 Each snippet is one Markdown file under a `snippets/` directory next to your
 config file:
 
-- **Windows:** `%APPDATA%\wispterm\snippets\`
+- **Windows:** `%APPDATA%\wispterm\snippets`
 - **macOS:** `~/Library/Application Support/wispterm/snippets/`
 - **Linux:** `$XDG_CONFIG_HOME/wispterm/snippets/` (fallback: `~/.config/wispterm/snippets/`)
 

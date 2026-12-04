@@ -359,9 +359,24 @@ pub fn wslOption(allocator: std.mem.Allocator, command: CommandLine, short: []co
     return null;
 }
 
-pub fn wslInteractiveCommand(buf: []u8, cwd: ?[]const u8) ?[]const u8 {
+fn appendWslExecutable(buf: []u8, pos: *usize, distro: ?[]const u8) bool {
+    if (!appendAscii(buf, pos, "wsl.exe")) return false;
+    if (distro) |name| {
+        if (name.len == 0 or name[0] == '-') return false;
+        for (name) |ch| {
+            if (ch < 0x20 or std.ascii.isWhitespace(ch) or ch == '"') return false;
+        }
+        // wsl.exe treats quotes around a distribution name literally on
+        // some builds, unlike its --cd and --exec arguments.
+        if (!appendAscii(buf, pos, " --distribution ")) return false;
+        if (!appendAscii(buf, pos, name)) return false;
+    }
+    return true;
+}
+
+pub fn wslInteractiveCommandForDistro(buf: []u8, cwd: ?[]const u8, distro: ?[]const u8) ?[]const u8 {
     var pos: usize = 0;
-    if (!appendAscii(buf, &pos, "wsl.exe")) return null;
+    if (!appendWslExecutable(buf, &pos, distro)) return null;
 
     if (cwd) |path| {
         if (path.len > 0) {
@@ -375,9 +390,10 @@ pub fn wslInteractiveCommand(buf: []u8, cwd: ?[]const u8) ?[]const u8 {
     return buf[0..pos];
 }
 
-pub fn wslShellCommand(buf: []u8, command: []const u8) ?[]const u8 {
+pub fn wslShellCommandForDistro(buf: []u8, command: []const u8, distro: ?[]const u8) ?[]const u8 {
     var pos: usize = 0;
-    if (!appendAscii(buf, &pos, "wsl.exe --exec sh -lc ")) return null;
+    if (!appendWslExecutable(buf, &pos, distro)) return null;
+    if (!appendAscii(buf, &pos, " --exec sh -lc ")) return null;
     if (!appendCommandLineQuotedArg(buf, &pos, command)) return null;
     return buf[0..pos];
 }
@@ -814,6 +830,15 @@ test "windows pty command maps native shell titles to friendly display labels" {
     try std.testing.expectEqualStrings("nvim", friendlyShellTitle("nvim"));
 }
 
+test "wsl restore keeps the distro name unquoted" {
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "wsl.exe --distribution Ubuntu-G --cd \"/home/me/work dir\"",
+        wslInteractiveCommandForDistro(&buf, "/home/me/work dir", "Ubuntu-G").?,
+    );
+    try std.testing.expect(wslInteractiveCommandForDistro(&buf, null, "test --user root") == null);
+}
+
 test "windows pty command classifies launch context from native command lines" {
     const allocator = std.testing.allocator;
 
@@ -844,9 +869,9 @@ test "windows pty command maps tab kinds to command lines" {
 test "windows pty command builds WSL interactive command lines" {
     var buf: [1024]u8 = undefined;
 
-    try std.testing.expectEqualStrings("wsl.exe ~", wslInteractiveCommand(&buf, null).?);
-    try std.testing.expectEqualStrings("wsl.exe --cd \"~/work dir\"", wslInteractiveCommand(&buf, "~/work dir").?);
-    try std.testing.expectEqualStrings("wsl.exe --cd \"~/a\\\"b\"", wslInteractiveCommand(&buf, "~/a\"b").?);
+    try std.testing.expectEqualStrings("wsl.exe ~", wslInteractiveCommandForDistro(&buf, null, null).?);
+    try std.testing.expectEqualStrings("wsl.exe --cd \"~/work dir\"", wslInteractiveCommandForDistro(&buf, "~/work dir", null).?);
+    try std.testing.expectEqualStrings("wsl.exe --cd \"~/a\\\"b\"", wslInteractiveCommandForDistro(&buf, "~/a\"b", null).?);
 }
 
 test "windows pty command builds SSH interactive command lines" {

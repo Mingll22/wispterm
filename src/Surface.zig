@@ -26,6 +26,7 @@ const GridSize = @import("core/geometry.zig").GridSize;
 const remote_transport = @import("platform/remote_transport.zig");
 const threading = @import("platform/threading.zig");
 const agent_detector = @import("terminal_agents/detector.zig");
+const codex_restore = @import("terminal_agents/sessions/codex_restore.zig");
 const live_transcript = @import("terminal_agents/live_transcript.zig");
 const screen_detect = @import("terminal_agents/screen_detect.zig");
 const session_persist = @import("session_persist.zig");
@@ -571,6 +572,8 @@ wispterm_agent_osc_buf: [WISPTERM_AGENT_OSC_MAX]u8 = undefined,
 wispterm_agent_osc_buf_len: usize = 0,
 agent_session_path_buf: [WISPTERM_AGENT_SESSION_PATH_MAX]u8 = undefined,
 agent_session_path_len: usize = 0,
+// Protected by render_state.mutex alongside terminal output and cwd.
+codex_session: ?codex_restore.Session = null,
 agent_capabilities: agent_detector.AgentCapabilities = .{},
 
 /// True once this surface has received an authoritative OSC 7748 agent-state
@@ -677,6 +680,17 @@ pub fn init(
 
     const ready = try finishInit(surface, allocator, cols, rows, platform_pty_command.launchKindForCommand(shell_cmd), cwd, advertise_terminal_capabilities, false);
     ready.setRespawnTarget(allocator, shell_cmd, cwd);
+    if (ready.launchKind() == .wsl) {
+        if (platform_pty_command.wslCwdForCommand(allocator, shell_cmd) catch null) |wsl_cwd| {
+            defer allocator.free(wsl_cwd);
+            if (wsl_cwd.len <= ready.initial_cwd_path.len) {
+                ready.render_state.mutex.lock();
+                @memcpy(ready.initial_cwd_path[0..wsl_cwd.len], wsl_cwd);
+                ready.initial_cwd_path_len = wsl_cwd.len;
+                ready.render_state.mutex.unlock();
+            }
+        }
+    }
     return ready;
 }
 
@@ -782,6 +796,7 @@ fn finishInit(
     surface.wispterm_image_osc_buf = .empty;
     surface.wispterm_agent_osc_buf_len = 0;
     surface.agent_session_path_len = 0;
+    surface.codex_session = null;
     surface.agent_capabilities = .{};
     surface.agent_osc_active = false;
     surface.cwd_path_len = 0;
@@ -1800,6 +1815,20 @@ pub fn queuePiSessionResume(self: *Surface, path: []const u8) bool {
     return self.queueInput(command);
 }
 
+/// Capture a session opened by AI History or startup restore.
+pub fn rememberCodexSession(self: *Surface, snap: codex_restore.Snapshot, cwd: []const u8) void {
+    const session = codex_restore.Session.init(snap) orelse return;
+    self.render_state.mutex.lock();
+    defer self.render_state.mutex.unlock();
+    if (self.getCwd() == null and cwd.len > 0 and cwd.len <= self.cwd_path.len) self.setCwdPath(cwd);
+    if (self.codex_session == null) self.codex_session = session;
+}
+
+pub fn wslDistro(self: *const Surface, allocator: std.mem.Allocator) !?[]const u8 {
+    if (self.launch_kind != .wsl) return null;
+    return platform_pty_command.wslDistroForCommand(allocator, if (self.respawn_command) |command| platform_pty_command.commandLineFromOwned(command) else null);
+}
+
 /// Return the launch context of this surface.
 pub fn launchKind(self: *const Surface) platform_pty_command.LaunchKind {
     return self.launch_kind;
@@ -2260,6 +2289,17 @@ fn handleWispTermAgentOsc(self: *Surface) void {
     const payload = self.wispterm_agent_osc_buf[0..self.wispterm_agent_osc_buf_len];
     self.wispterm_agent_osc_buf_len = 0;
     if (agent_detector.parseMarkerInfo(payload, self.agent_session_path_buf[0..])) |info| {
+        if (info.detection.app == .codex and info.session_id.len > 0 and self.launch_kind == .wsl) {
+            if (info.detection.state == .none) {
+                if (self.codex_session) |session| {
+                    if (std.mem.eql(u8, &session.id, info.session_id)) self.codex_session = null;
+                }
+            } else if (codex_restore.Session.init(.{ .id = info.session_id, .profile = info.profile })) |session| {
+                self.codex_session = session;
+            }
+            // Identity-only hooks leave status detection to the normal output.
+            if (info.detection.state == .none or info.detection.state == .idle) return;
+        }
         self.agent_detection = info.detection;
         self.agent_capabilities = info.capabilities;
         self.agent_session_path_len = @min(info.session_path.len, self.agent_session_path_buf.len);

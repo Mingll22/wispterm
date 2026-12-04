@@ -433,6 +433,8 @@ pub const AgentCapabilities = packed struct {
 };
 
 pub const MarkerInfo = struct {
+    session_id: []const u8 = "",
+    profile: []const u8 = "",
     detection: Detection,
     capabilities: AgentCapabilities = .{},
     session_path: []const u8 = "",
@@ -480,6 +482,8 @@ pub fn parseMarkerInfo(payload: []const u8, path_buf: ?[]u8) ?MarkerInfo {
     var app: App = .none;
     var capabilities: AgentCapabilities = .{};
     var session_path: []const u8 = "";
+    var session_id: []const u8 = "";
+    var profile: []const u8 = "";
 
     while (it.next()) |field| {
         const f = std.mem.trim(u8, field, " ");
@@ -493,6 +497,10 @@ pub fn parseMarkerInfo(payload: []const u8, path_buf: ?[]u8) ?MarkerInfo {
                 if (std.mem.eql(u8, cap, "graceful_exit")) capabilities.graceful_exit = true;
                 if (std.mem.eql(u8, cap, "session_path")) capabilities.session_path = true;
             }
+        } else if (std.mem.startsWith(u8, f, "session_id=")) {
+            session_id = f["session_id=".len..];
+        } else if (std.mem.startsWith(u8, f, "profile=")) {
+            profile = f["profile=".len..];
         } else if (std.mem.startsWith(u8, f, "session_path=")) {
             session_path = decodeSessionPath(f["session_path=".len..], path_buf) orelse return null;
         }
@@ -503,6 +511,8 @@ pub fn parseMarkerInfo(payload: []const u8, path_buf: ?[]u8) ?MarkerInfo {
         .detection = .{ .app = app, .state = state, .confidence = 100 },
         .capabilities = capabilities,
         .session_path = session_path,
+        .session_id = session_id,
+        .profile = profile,
     };
 }
 

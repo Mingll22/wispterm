@@ -688,6 +688,9 @@ resolved_theme: Theme = Theme.default(),
 /// Path to the loaded config file (for diagnostics), or null.
 config_path: ?[]const u8 = null,
 
+/// Only an explicit CLI directory takes precedence over startup session restore.
+startup_cwd_override: bool = false,
+
 /// Strings allocated during config loading that must be freed.
 _owned_strings: std.ArrayListUnmanaged([]const u8) = .empty,
 
@@ -1543,6 +1546,10 @@ fn loadCliArgs(self: *Config, allocator: std.mem.Allocator) !void {
     const args = try std.process.argsAlloc(allocator);
     defer std.process.argsFree(allocator, args);
 
+    self.applyCliArgs(allocator, args);
+}
+
+fn applyCliArgs(self: *Config, allocator: std.mem.Allocator, args: []const []const u8) void {
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -1555,7 +1562,7 @@ fn loadCliArgs(self: *Config, allocator: std.mem.Allocator) !void {
             const flag = stripDashes(arg[0..eq_pos]);
             if (isMainConfigPathFlag(flag)) continue;
             const value = arg[eq_pos + 1 ..];
-            self.applyKeyValue(allocator, flag, value, ".");
+            self.applyCliKeyValue(allocator, flag, value);
             continue;
         }
 
@@ -1584,11 +1591,16 @@ fn loadCliArgs(self: *Config, allocator: std.mem.Allocator) !void {
         // Consume next arg as value
         if (i + 1 < args.len) {
             i += 1;
-            self.applyKeyValue(allocator, resolved_flag, args[i], ".");
+            self.applyCliKeyValue(allocator, resolved_flag, args[i]);
         } else {
             log.warn("flag --{s} requires a value", .{flag});
         }
     }
+}
+
+fn applyCliKeyValue(self: *Config, allocator: std.mem.Allocator, key: []const u8, value: []const u8) void {
+    self.applyKeyValue(allocator, key, value, ".");
+    if (std.mem.eql(u8, key, "working-directory")) self.startup_cwd_override = self.@"working-directory" != null;
 }
 
 fn isMainConfigPathFlag(flag: []const u8) bool {
@@ -2998,4 +3010,18 @@ test "config: memory-digest-input-budget-chars parses and rejects invalid" {
     // Invalid value leaves the previous state untouched (still 128000).
     cfg.applyKeyValue(allocator, "memory-digest-input-budget-chars", "nope", ".");
     try std.testing.expectEqual(@as(u32, 128_000), cfg.@"memory-digest-input-budget-chars");
+}
+
+test "only a CLI working directory overrides startup workspace restore" {
+    const allocator = std.testing.allocator;
+    var cfg = Config{};
+    defer cfg.deinit(allocator);
+    cfg.applyKeyValue(allocator, "working-directory", "/default", ".");
+    try std.testing.expect(!cfg.startup_cwd_override);
+
+    cfg.applyCliArgs(allocator, &.{ "wispterm", "--working-directory", "/explicit" });
+    try std.testing.expect(cfg.startup_cwd_override);
+
+    cfg.applyCliArgs(allocator, &.{ "wispterm", "--working-directory=" });
+    try std.testing.expect(!cfg.startup_cwd_override);
 }
