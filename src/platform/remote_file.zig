@@ -255,11 +255,10 @@ pub fn localPathForTerminalPaste(
     launch_kind: pty_command.LaunchKind,
     local_path: []const u8,
 ) ?[]u8 {
-    switch (launch_kind) {
-        .wsl => if (platform_wsl.hostPathToGuestPathAlloc(allocator, local_path) catch null) |guest_path| return guest_path,
-        .local, .ssh => {},
-    }
-    return allocator.dupe(u8, local_path) catch null;
+    return switch (launch_kind) {
+        .wsl => platform_wsl.hostPathToGuestPathAlloc(allocator, local_path) catch null,
+        .local, .ssh => allocator.dupe(u8, local_path) catch null,
+    };
 }
 
 fn appendLiteral(buf: *[1024]u8, pos: *usize, text: []const u8) bool {

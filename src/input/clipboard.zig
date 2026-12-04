@@ -10,7 +10,6 @@ const overlays = AppWindow.overlays;
 const scp = @import("../ssh/scp.zig");
 const platform_clipboard = @import("../platform/clipboard.zig");
 const platform_pty_command = @import("../platform/pty_command.zig");
-const platform_wsl = @import("../platform/wsl.zig");
 const platform_remote_file = @import("../platform/remote_file.zig");
 const Surface = @import("../Surface.zig");
 const ghostty_vt = @import("ghostty-vt");
@@ -731,13 +730,11 @@ fn formatTerminalClipboardPaths(allocator: std.mem.Allocator, surface: *const Su
     var text: std.ArrayList(u8) = .empty;
     errdefer text.deinit(allocator);
     for (paths, 0..) |path, index| {
-        const guest = if (syntax == .posix)
-            (try platform_wsl.hostPathToGuestPathAlloc(allocator, path)) orelse return error.ClipboardPathsUnavailable
-        else
-            null;
-        defer if (guest) |mapped| allocator.free(mapped);
+        const visible_path = platform_remote_file.localPathForTerminalPaste(allocator, surface.launch_kind, path) orelse
+            return error.ClipboardPathsUnavailable;
+        defer allocator.free(visible_path);
         if (index > 0) try text.append(allocator, ' ');
-        try file_drop_path.appendTerminalPath(&text, allocator, guest orelse path, syntax);
+        try file_drop_path.appendTerminalPath(&text, allocator, visible_path, syntax);
     }
     return text.toOwnedSlice(allocator);
 }
