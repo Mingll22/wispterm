@@ -104,6 +104,7 @@ function Set-PreviewSavedWindowSize([IntPtr]$Window, [string]$StatePath) {
         if ($line -cmatch '^window-width\s*=\s*(\d{1,5})\s*$') { $width = [int]$Matches[1] }
         if ($line -cmatch '^window-height\s*=\s*(\d{1,5})\s*$') { $height = [int]$Matches[1] }
     }
-    if (!$width -or !$height) { return }
+    # Match the app's persisted-size bounds and ignore old minimized frames.
+    if ($width -lt 200 -or $height -lt 150 -or $width -gt 32767 -or $height -gt 32767) { return }
     [WispTermPreviewWindows]::ApplySavedSize($Window, $width, $height)
 }
