@@ -35,6 +35,8 @@ const uniforms =
     \\    float4 overlayColor;
     \\    float4 cellSizeGridOffset;
     \\    float4 scalars;
+    \\    float4 glyphGamma;
+    \\    float glyphContrast;
     \\};
     \\
 ;
@@ -143,7 +145,7 @@ pub const fg_vertex_source: [:0]const u8 = uniforms ++
     \\}
 ;
 
-pub const fg_fragment_source: [:0]const u8 =
+pub const fg_fragment_source: [:0]const u8 = uniforms ++
     \\Texture2D atlasTex : register(t0);
     \\SamplerState atlasSampler : register(s0);
     \\
@@ -155,7 +157,12 @@ pub const fg_fragment_source: [:0]const u8 =
     \\
     \\float4 ps_main(PSIn input) : SV_Target {
     \\    float a = atlasTex.Sample(atlasSampler, input.texCoord).r;
-    \\    return float4(input.color, 1.0) * float4(1.0, 1.0, 1.0, a);
+    \\    float contrast = glyphContrast * saturate(3.0 - 4.0 * dot(input.color, float3(0.30, 0.59, 0.11)));
+    \\    a = a * (1.0 + contrast) / (1.0 + a * contrast);
+    \\    float intensity = dot(input.color, float3(0.25, 0.5, 0.25));
+    \\    float correction = (glyphGamma.x * intensity + glyphGamma.y) * a + glyphGamma.z * intensity + glyphGamma.w;
+    \\    a += a * (1.0 - a) * correction;
+    \\    return float4(input.color, a);
     \\}
 ;
 

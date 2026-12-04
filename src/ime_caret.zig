@@ -83,6 +83,119 @@ pub const StabilityTracker = struct {
     }
 };
 
+pub const WindowState = struct {
+    // TUIs can temporarily save and move the cursor while drawing. Retain the
+    // stable grid anchor during composition and update its position on resize.
+    tracker: StabilityTracker = .{},
+    surface: ?*const anyopaque = null,
+    composing: bool = false,
+    display: union(enum) { overlay, hidden, terminal: []const u8 } = .overlay,
+};
+
+pub const Span = struct {
+    row: usize,
+    start: usize,
+    end: usize,
+
+    pub fn overlaps(self: Span, row: usize, col: usize, width: usize) bool {
+        return self.row == row and col < self.end and col + width > self.start;
+    }
+};
+
+pub const Preedit = struct {
+    text: []const u8,
+    span: Span,
+};
+
+/// Keep the composition in the pane and discard whole leading characters
+/// only if the complete preedit is wider than the pane.
+pub fn fitPreedit(text: []const u8, row: usize, col: usize, cols: usize, cellWidth: anytype) ?Preedit {
+    const view = std.unicode.Utf8View.init(text) catch return null;
+    var it = view.iterator();
+    var width: usize = 0;
+    while (it.nextCodepoint()) |cp| width += cellWidth(cp);
+
+    it = view.iterator();
+    while (width > cols) width -= cellWidth(it.nextCodepoint().?);
+    if (width == 0) return null;
+
+    // A clipped suffix must not begin with a combining mark detached from
+    // the character that preceded it.
+    var start_byte = it.i;
+    while (it.nextCodepoint()) |cp| {
+        if (cellWidth(cp) != 0) break;
+        start_byte = it.i;
+    }
+    const start = @min(col, cols - width);
+    return .{ .text = text[start_byte..], .span = .{ .row = row, .start = start, .end = start + width } };
+}
+
+/// Return a stable caret on the live grid. A history viewport does not own the
+/// application's active text input and must not be scanned for inverse cells.
+pub fn terminalSample(terminal: anytype) ?Sample {
+    const screen = terminal.screens.active;
+    if (screen.pages.viewport != .active) return null;
+
+    const anchor: Point = .{ .x = screen.cursor.x, .y = screen.cursor.y };
+    if (!terminal.modes.get(.cursor_visible)) {
+        if (visualInverseCaret(terminal, anchor)) |point| {
+            return .{ .x = @intCast(point.x), .y = @intCast(point.y), .source = .visual_inverse };
+        }
+    }
+    return .{ .x = @intCast(anchor.x), .y = @intCast(anchor.y), .source = .terminal_cursor };
+}
+
+fn visualInverseCaret(terminal: anytype, anchor: Point) ?Point {
+    const screen = terminal.screens.active;
+    var best: ?Point = null;
+    var rows = screen.pages.rowIterator(.right_down, .{ .viewport = .{} }, null);
+    var row: usize = 0;
+    while (rows.next()) |pin| : (row += 1) {
+        const page = &pin.node.data;
+        const cells = page.getCells(pin.rowAndCell().row);
+        const limit = @min(cells.len, terminal.cols);
+        var col: usize = 0;
+        while (col < limit) {
+            if (!inverseBlank(page, &cells[col])) {
+                col += 1;
+                continue;
+            }
+            const start = col;
+            while (col < limit and inverseBlank(page, &cells[col])) : (col += 1) {}
+            const point: Point = .{ .x = start, .y = row };
+            if (col - start <= 2 and isBetterCandidate(anchor, best, point)) best = point;
+        }
+    }
+    return best;
+}
+
+fn inverseBlank(page: anytype, cell: anytype) bool {
+    const cp = cell.codepoint();
+    if (cp != 0 and cp != ' ') return false;
+    if (cell.wide == .spacer_tail or cell.wide == .spacer_head or !cell.hasStyling()) return false;
+    return page.styles.get(page.memory, cell.style_id).flags.inverse;
+}
+
+test "preedit fits the pane and masks overlapping wide cells" {
+    const width = struct {
+        fn get(cp: u21) usize {
+            return switch (cp) {
+                0x4e2d => 2,
+                0x0301 => 0,
+                else => 1,
+            };
+        }
+    }.get;
+    const shifted = fitPreedit("a中", 4, 7, 8, width).?;
+    try std.testing.expectEqual(Span{ .row = 4, .start = 5, .end = 8 }, shifted.span);
+    try std.testing.expect(shifted.span.overlaps(4, 4, 2));
+    try std.testing.expect(!shifted.span.overlaps(4, 4, 1));
+    try std.testing.expect(!shifted.span.overlaps(3, 5, 1));
+    const clipped = fitPreedit("中́abc", 4, 2, 3, width).?;
+    try std.testing.expectEqualStrings("abc", clipped.text);
+    try std.testing.expect(fitPreedit("中", 4, 0, 1, width) == null);
+}
+
 test "pixelPosition places cell by origin, padding, and cell size" {
     const p = pixelPosition(2, 3, 100, 30, 5, 7, 10, 20);
     try std.testing.expectEqual(@as(f32, 100 + 5 + 2 * 10), p.x);

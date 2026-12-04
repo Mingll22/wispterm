@@ -104,6 +104,7 @@ fg_cells: std.ArrayListUnmanaged(CellFg),
 color_fg_cells: std.ArrayListUnmanaged(CellFg),
 
 row_cache: std.ArrayListUnmanaged(RowCache),
+ime_span: ?@import("../ime_caret.zig").Span = null,
 bg_cell_count: usize,
 fg_cell_count: usize,
 color_fg_cell_count: usize,

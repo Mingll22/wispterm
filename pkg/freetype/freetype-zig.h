@@ -7,3 +7,4 @@
 #include <freetype/ttnameid.h>
 #include <freetype/ftbitmap.h>
 #include <freetype/ftbbox.h>
+#include <freetype/ftsynth.h>

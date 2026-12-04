@@ -2109,6 +2109,12 @@ const RuntimeState = struct {
     left_click_tracker: click_tracker.ClickTracker = .{},
     // Route a reported press's drag and release to the same terminal.
     mouse_report: mouse_dispatch.TerminalMouseReportState(*Surface) = .{},
+    scrollbar_drag: ?struct {
+        surface: *Surface,
+        view_y: f32,
+        view_h: f32,
+        top_pad: f32,
+    } = null,
     sidebar_resize: struct {
         hovered: bool = false,
         dragging: bool = false,
@@ -2172,10 +2178,6 @@ threadlocal var g_panel_swap_start_y: f64 = 0;
 // old right-dock image drag). All state and the drag-lifetime pane ref live in
 // the tested state machine; input.zig only routes press/move/release into it.
 threadlocal var g_preview_image_drag: PreviewImageDrag = .{};
-threadlocal var g_scrollbar_drag_surface: ?*Surface = null;
-threadlocal var g_scrollbar_drag_view_y: f32 = 0;
-threadlocal var g_scrollbar_drag_view_h: f32 = 0;
-threadlocal var g_scrollbar_drag_top_pad: f32 = 0;
 threadlocal var g_ai_input_scroll_dragging: bool = false;
 threadlocal var g_ai_input_scroll_chat: ?*AppWindow.ai_chat.Session = null;
 threadlocal var g_ai_input_scroll_drag_offset: f32 = 0;
@@ -2379,7 +2381,7 @@ pub fn cancelTransientMouseState(win: anytype) void {
     resetPanelSwapState();
     resetSidebarTabDragState();
     overlays.scrollbar.g_scrollbar_dragging = false;
-    g_scrollbar_drag_surface = null;
+    g_runtime_state.scrollbar_drag = null;
     g_ai_input_scroll_dragging = false;
     g_ai_input_scroll_chat = null;
     ai_scroll_drag = .{};
@@ -2392,7 +2394,7 @@ pub fn cancelTransientMouseState(win: anytype) void {
 /// These gestures retain a pane handle or tab index until the mouse is released.
 pub fn workspaceGestureActive() bool {
     return g_divider_dragging or g_panel_swap_source != null or g_sidebar_tab_drag_pressed != null or
-        g_selecting or g_scrollbar_drag_surface != null or tab.g_tab_close_pressed != null or tab.g_tab_rename_active;
+        g_selecting or g_runtime_state.scrollbar_drag != null or tab.g_tab_close_pressed != null or tab.g_tab_rename_active;
 }
 
 pub fn toggleSidebar() void {
@@ -6695,10 +6697,12 @@ fn handleMouseButton(ev: platform_input.MouseButtonEvent) void {
             if (scrollbarTargetAt(xpos, ypos, w_f, h_f)) |target| {
                 if (overlays.scrollbarGeometryForSurface(target.surface, target.view_h, target.top_pad)) |geo| {
                     overlays.scrollbar.g_scrollbar_dragging = true;
-                    g_scrollbar_drag_surface = target.surface;
-                    g_scrollbar_drag_view_y = target.view_y;
-                    g_scrollbar_drag_view_h = target.view_h;
-                    g_scrollbar_drag_top_pad = target.top_pad;
+                    g_runtime_state.scrollbar_drag = .{
+                        .surface = target.surface,
+                        .view_y = target.view_y,
+                        .view_h = target.view_h,
+                        .top_pad = target.top_pad,
+                    };
                     overlays.scrollbarShowForSurface(target.surface);
 
                     const y_f: f32 = @as(f32, @floatCast(ypos)) - target.view_y;
@@ -6775,7 +6779,7 @@ fn handleMouseButton(ev: platform_input.MouseButtonEvent) void {
                 return;
             }
             overlays.scrollbar.g_scrollbar_dragging = false;
-            g_scrollbar_drag_surface = null;
+            g_runtime_state.scrollbar_drag = null;
             g_ai_input_scroll_dragging = false;
             g_ai_input_scroll_chat = null;
             ai_scroll_drag = .{};
@@ -7221,8 +7225,8 @@ fn handleMouseMove(ev: platform_input.MouseMoveEvent) void {
 
     // Handle scrollbar drag
     if (overlays.scrollbar.g_scrollbar_dragging) {
-        if (g_scrollbar_drag_surface) |surface| {
-            overlays.scrollbarDragForSurface(surface, ypos, g_scrollbar_drag_view_y, g_scrollbar_drag_view_h, g_scrollbar_drag_top_pad);
+        if (g_runtime_state.scrollbar_drag) |drag| {
+            overlays.scrollbarDragForSurface(drag.surface, ypos, drag.view_y, drag.view_h, drag.top_pad);
         }
         return;
     }
@@ -7674,24 +7678,25 @@ fn handleMouseWheel(ev: platform_input.MouseWheelEvent) void {
     var terminal_input_len: usize = 0;
     var sent_to_terminal = false;
 
-    // Whole rows for this event (3 per detent); the sub-row remainder stays on
-    // the surface for the next event. One wheel report / cursor key / viewport
-    // row per accumulated row — Ghostty's Surface.scrollCallback — instead of
-    // rounding every small touchpad or high-resolution delta up to a report.
-    const rows = surface.wheel_scroll.feed(ev.delta);
-    if (rows == 0) return;
-
     surface.render_state.mutex.lock();
-    if (surface.terminal.flags.mouse_event != .none) {
-        for (0..@abs(rows)) |_| {
+    const mouse_reporting = surface.terminal.flags.mouse_event != .none;
+    const wheel_unit: mouse_wheel_scroll.Unit = if (builtin.os.tag == .windows and mouse_reporting) .mouse_report else .row;
+    const steps = surface.wheel_scroll.feed(ev.delta, wheel_unit);
+    if (steps == 0) {
+        surface.render_state.mutex.unlock();
+        return;
+    }
+
+    if (mouse_reporting) {
+        for (0..@abs(steps)) |_| {
             if (!appendMouseWheelReport(surface, ev, &terminal_input_buf, &terminal_input_len)) break;
         }
         sent_to_terminal = terminal_input_len > 0;
-    } else if (appendAlternateScrollKeys(surface, rows, &terminal_input_buf, &terminal_input_len)) {
+    } else if (appendAlternateScrollKeys(surface, steps, &terminal_input_buf, &terminal_input_len)) {
         sent_to_terminal = true;
     } else {
         // Wheel up (positive rows) moves the viewport towards scrollback.
-        const delta: isize = -rows;
+        const delta: isize = -steps;
         surface.terminal.scrollViewport(.{ .delta = delta });
         if (mouse_wheel_scroll.repaintFlagsForViewportScroll(delta)) |flags| {
             requestInputDirtyFlags(flags.force_rebuild, flags.cells_valid);

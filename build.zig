@@ -1428,7 +1428,10 @@ fn createAppModuleWithRootAndTestShard(
         .@"emit-xcframework" = false,
         .@"emit-macos-app" = false,
     })) |dep| {
-        app_mod.addImport("ghostty-vt", dep.module("ghostty-vt"));
+        const vt = dep.module("ghostty-vt");
+        app_mod.addImport("ghostty-vt", vt);
+        // IME preedit uses the same cell widths as libghostty's terminal.
+        app_mod.addImport("uucode", vt.import_table.get("uucode").?);
         app_mod.addIncludePath(dep.path("src/stb"));
         app_mod.addCSourceFile(.{
             .file = dep.path("src/stb/stb.c"),
