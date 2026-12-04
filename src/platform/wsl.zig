@@ -1,7 +1,9 @@
 const std = @import("std");
 const platform_pty_command = @import("pty_command.zig");
 
-pub fn hostPathToGuestPathAlloc(allocator: std.mem.Allocator, path: []const u8) !?[]u8 {
+pub fn hostPathToGuestPathAlloc(allocator: std.mem.Allocator, raw_path: []const u8) !?[]u8 {
+    const device_prefix = "\\\\?\\";
+    const path = if (std.mem.startsWith(u8, raw_path, device_prefix)) raw_path[device_prefix.len..] else raw_path;
     if (path.len < 3 or path[1] != ':' or (path[2] != '\\' and path[2] != '/')) return null;
     const drive = std.ascii.toLower(path[0]);
     if (drive < 'a' or drive > 'z') return null;
@@ -14,6 +16,42 @@ pub fn hostPathToGuestPathAlloc(allocator: std.mem.Allocator, path: []const u8) 
         out[i] = if (ch == '\\') '/' else ch;
     }
     return out;
+}
+
+const DistroPath = struct {
+    distro: []const u8,
+    path: []const u8,
+
+    pub fn toGuestPath(self: DistroPath, allocator: std.mem.Allocator, terminal_distro: []const u8) !?[]u8 {
+        if (!std.ascii.eqlIgnoreCase(self.distro, terminal_distro)) return null;
+        const path = try allocator.dupe(u8, self.path);
+        std.mem.replaceScalar(u8, path, '\\', '/');
+        return path;
+    }
+};
+
+/// Recognize the WSL shares exposed by Windows Explorer. The share name is
+/// the distribution, not part of the Linux path.
+pub fn splitDistroPath(windows_path: []const u8) ?DistroPath {
+    const unc_prefix = "\\\\?\\UNC\\";
+    const unc_path = if (std.ascii.startsWithIgnoreCase(windows_path, unc_prefix))
+        windows_path[unc_prefix.len..]
+    else if (std.mem.startsWith(u8, windows_path, "\\\\"))
+        windows_path[2..]
+    else
+        return null;
+    const host_end = std.mem.indexOfScalar(u8, unc_path, '\\') orelse return null;
+    const host = unc_path[0..host_end];
+    if (!std.ascii.eqlIgnoreCase(host, "wsl.localhost") and !std.ascii.eqlIgnoreCase(host, "wsl$")) return null;
+
+    const share = unc_path[host_end + 1 ..];
+    if (share.len == 0) return null;
+    const distro_end = std.mem.indexOfScalar(u8, share, '\\') orelse share.len;
+    if (distro_end == 0) return null;
+    return .{
+        .distro = share[0..distro_end],
+        .path = if (distro_end == share.len) "/" else share[distro_end..],
+    };
 }
 
 fn writeNativeUnit(out: anytype, idx: usize, ch: u8) void {
@@ -122,6 +160,31 @@ test "platform WSL converts Windows paths for WSL sessions" {
     try std.testing.expectEqualStrings("/mnt/d/work/a b.txt", slash);
 
     try std.testing.expect((try hostPathToGuestPathAlloc(allocator, "\\\\server\\share")) == null);
+}
+
+test "platform WSL accepts extended-length drive paths" {
+    const allocator = std.testing.allocator;
+    const path = (try hostPathToGuestPathAlloc(allocator, "\\\\?\\F:\\work\\a b.txt")).?;
+    defer allocator.free(path);
+    try std.testing.expectEqualStrings("/mnt/f/work/a b.txt", path);
+}
+
+test "platform WSL converts Explorer shares only for the terminal distribution" {
+    const allocator = std.testing.allocator;
+    const cases = .{
+        .{ "\\\\wsl.localhost\\Ubuntu-G\\home\\me\\文档 a.txt", "/home/me/文档 a.txt" },
+        .{ "\\\\wsl$\\ubuntu-g", "/" },
+        .{ "\\\\?\\UNC\\WSL.LOCALHOST\\Ubuntu-G\\tmp\\a.txt", "/tmp/a.txt" },
+    };
+    inline for (cases) |case| {
+        const share = splitDistroPath(case[0]).?;
+        const path = (try share.toGuestPath(allocator, "Ubuntu-G")).?;
+        defer allocator.free(path);
+        try std.testing.expectEqualStrings(case[1], path);
+        try std.testing.expect((try share.toGuestPath(allocator, "Debian")) == null);
+    }
+    try std.testing.expect(splitDistroPath("\\\\server\\share\\a.txt") == null);
+    try std.testing.expect(splitDistroPath("\\\\wsl.localhost\\") == null);
 }
 
 test "platform WSL converts mounted guest paths to host paths" {

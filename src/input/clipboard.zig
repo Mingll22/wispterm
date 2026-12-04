@@ -365,7 +365,7 @@ fn uploadClipboardImageForSsh(allocator: std.mem.Allocator, surface: *const Surf
 fn imagePathForSurfacePaste(allocator: std.mem.Allocator, surface: *const Surface, path: []const u8) ?[]u8 {
     switch (surface.launch_kind) {
         .ssh => return uploadClipboardImageForSsh(allocator, surface, path),
-        .local, .wsl => return platform_remote_file.localPathForTerminalPaste(allocator, surface.launch_kind, path),
+        .local, .wsl => return platform_remote_file.localPathForTerminalPaste(allocator, surface.launch_kind, path, null),
     }
 }
 
@@ -727,10 +727,11 @@ fn formatTerminalClipboardPaths(allocator: std.mem.Allocator, surface: *const Su
             .windows,
     };
 
+    const command = if (surface.respawn_command) |saved| platform_pty_command.commandLineFromOwned(saved) else null;
     var text: std.ArrayList(u8) = .empty;
     errdefer text.deinit(allocator);
     for (paths, 0..) |path, index| {
-        const visible_path = platform_remote_file.localPathForTerminalPaste(allocator, surface.launch_kind, path) orelse
+        const visible_path = platform_remote_file.localPathForTerminalPaste(allocator, surface.launch_kind, path, command) orelse
             return error.ClipboardPathsUnavailable;
         defer allocator.free(visible_path);
         if (index > 0) try text.append(allocator, ' ');
