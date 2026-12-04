@@ -96,7 +96,7 @@ function Initialize-PreviewProfile([string]$SourceDir, [string]$SourceConfig, [s
     [IO.File]::WriteAllLines((Join-Path $Destination 'config'), [string[]]$config, $utf8)
 }
 
-function Set-PreviewSavedWindowSize($Process, [string]$StatePath) {
+function Set-PreviewSavedWindowSize([IntPtr]$Window, [string]$StatePath) {
     if (!(Test-Path -LiteralPath $StatePath -PathType Leaf)) { return }
     $width = 0
     $height = 0
@@ -105,15 +105,5 @@ function Set-PreviewSavedWindowSize($Process, [string]$StatePath) {
         if ($line -cmatch '^window-height\s*=\s*(\d{1,5})\s*$') { $height = [int]$Matches[1] }
     }
     if (!$width -or !$height) { return }
-    $window = [IntPtr]::Zero
-    for ($i = 0; $i -lt 40 -and !$Process.HasExited; $i++) {
-        $window = [WispTermPreviewWindows]::FindPreviewWindow($Process.Id)
-        if ($window -ne [IntPtr]::Zero) { break }
-        Start-Sleep -Milliseconds 100
-    }
-    if ($window -eq [IntPtr]::Zero) {
-        Write-Warning 'The preview window did not become available to apply its saved size.'
-        return
-    }
-    [WispTermPreviewWindows]::ApplySavedSize($window, $width, $height)
+    [WispTermPreviewWindows]::ApplySavedSize($Window, $width, $height)
 }
