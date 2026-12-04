@@ -9,6 +9,8 @@ const browser_panel = AppWindow.browser_panel;
 const overlays = AppWindow.overlays;
 const scp = @import("../ssh/scp.zig");
 const platform_clipboard = @import("../platform/clipboard.zig");
+const platform_pty_command = @import("../platform/pty_command.zig");
+const platform_wsl = @import("../platform/wsl.zig");
 const platform_remote_file = @import("../platform/remote_file.zig");
 const Surface = @import("../Surface.zig");
 const ghostty_vt = @import("ghostty-vt");
@@ -687,20 +689,57 @@ pub fn copySelectionToClipboard() void {
 }
 
 pub fn pasteFromClipboard() void {
-    _ = pasteClipboardTextToActiveSurface();
+    _ = pasteClipboardToActiveSurface();
 }
 
-/// Returns false when the clipboard held no text to paste.
-fn pasteClipboardTextToActiveSurface() bool {
+fn pasteClipboardToActiveSurface() bool {
     const surface = AppWindow.activeSurface() orelse return false;
     const allocator = AppWindow.g_allocator orelse return false;
-    const text = readClipboardText(allocator) orelse return false;
-    defer allocator.free(text);
+    if (readClipboardText(allocator)) |text| {
+        defer allocator.free(text);
+        if (text.len > 0) {
+            writePasteToPty(surface, allocator, text, .desktop);
+            return true;
+        }
+    }
 
-    if (text.len == 0) return false;
-    std.debug.print("Pasting {} UTF-8 bytes from clipboard\n", .{text.len});
+    const owner = clipboardOwner() orelse return false;
+    const paths = platform_clipboard.readFilePaths(allocator, owner) orelse return false;
+    defer platform_clipboard.freeFilePaths(allocator, paths);
+    const text = formatTerminalClipboardPaths(allocator, surface, paths) catch {
+        overlays.showStatusToast(i18n.s().toast_paste_file_paths_failed);
+        return true;
+    };
+    defer allocator.free(text);
     writePasteToPty(surface, allocator, text, .desktop);
     return true;
+}
+
+fn formatTerminalClipboardPaths(allocator: std.mem.Allocator, surface: *const Surface, paths: [][]u8) ![]u8 {
+    const syntax: file_drop_path.TerminalSyntax = switch (surface.launch_kind) {
+        .ssh => return error.ClipboardPathsUnavailable,
+        .wsl => .posix,
+        .local => if (surface.respawn_command) |command|
+            if (platform_pty_command.shellCommandLooksLikeConfiguredLocalShell(platform_pty_command.commandLineFromOwned(command)))
+                .powershell
+            else
+                .windows
+        else
+            .windows,
+    };
+
+    var text: std.ArrayList(u8) = .empty;
+    errdefer text.deinit(allocator);
+    for (paths, 0..) |path, index| {
+        const guest = if (syntax == .posix)
+            (try platform_wsl.hostPathToGuestPathAlloc(allocator, path)) orelse return error.ClipboardPathsUnavailable
+        else
+            null;
+        defer if (guest) |mapped| allocator.free(mapped);
+        if (index > 0) try text.append(allocator, ' ');
+        try file_drop_path.appendTerminalPath(&text, allocator, guest orelse path, syntax);
+    }
+    return text.toOwnedSlice(allocator);
 }
 
 pub fn pasteClipboardIntoBrowserUrlBar() bool {
@@ -751,7 +790,27 @@ pub fn pasteClipboardIntoSyncPage() bool {
 }
 
 pub fn pasteFromClipboardIntoAiChat(chat: *AppWindow.ai_chat.Session) void {
-    _ = appendClipboardTextToAiChat(chat);
+    if (!appendClipboardTextToAiChat(chat)) _ = appendClipboardPathsToAiChat(chat);
+}
+
+fn appendClipboardPathsToAiChat(chat: *AppWindow.ai_chat.Session) bool {
+    const allocator = AppWindow.g_allocator orelse return false;
+    const owner = clipboardOwner() orelse return false;
+    const paths = platform_clipboard.readFilePaths(allocator, owner) orelse return false;
+    defer platform_clipboard.freeFilePaths(allocator, paths);
+
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(allocator);
+    for (paths) |path| {
+        const formatted = file_drop_path.formatDroppedPath(allocator, path) catch return false;
+        defer allocator.free(formatted);
+        text.appendSlice(allocator, formatted) catch return false;
+    }
+
+    chat.appendInputText(text.items);
+    AppWindow.g_force_rebuild = true;
+    AppWindow.g_cells_valid = false;
+    return true;
 }
 
 /// Returns false when the clipboard held no text to paste.
@@ -843,6 +902,7 @@ test "encodeImageBase64 produces standard base64" {
 pub fn pasteImageOrTextIntoAiChat(chat: *AppWindow.ai_chat.Session) void {
     const outcome = pasteImageIntoAiChat(chat);
     const pasted_text = outcome == .no_image and appendClipboardTextToAiChat(chat);
+    if (outcome == .no_image and !pasted_text and appendClipboardPathsToAiChat(chat)) return;
     if (pastedImageToast(outcome, pasted_text, i18n.s())) |message| overlays.showStatusToast(message);
 }
 
@@ -897,7 +957,7 @@ fn pasteImageIntoAiChat(chat: *AppWindow.ai_chat.Session) PastedImageOutcome {
 pub fn pasteImageOrTextIntoTerminal() void {
     if (AppWindow.activeSurface() == null) return;
     if (pasteImageFromClipboard()) return;
-    if (pasteClipboardTextToActiveSurface()) return;
+    if (pasteClipboardToActiveSurface()) return;
     overlays.showStatusToast(i18n.s().toast_paste_image_empty);
 }
 

@@ -6,6 +6,7 @@ const platform_dirs = @import("dirs.zig");
 const CF_TEXT: windows.UINT = 1;
 const CF_DIB: windows.UINT = 8;
 const CF_UNICODETEXT: windows.UINT = 13;
+const CF_HDROP: windows.UINT = 15;
 const CF_DIBV5: windows.UINT = 17;
 const GMEM_MOVEABLE: windows.UINT = 0x0002;
 const BI_RGB: u32 = 0;
@@ -47,6 +48,12 @@ extern "user32" fn CloseClipboard() callconv(.winapi) windows.BOOL;
 extern "user32" fn EmptyClipboard() callconv(.winapi) windows.BOOL;
 extern "user32" fn SetClipboardData(uFormat: windows.UINT, hMem: ?*anyopaque) callconv(.winapi) ?*anyopaque;
 extern "user32" fn GetClipboardData(uFormat: windows.UINT) callconv(.winapi) ?*anyopaque;
+extern "shell32" fn DragQueryFileW(
+    drop: *anyopaque,
+    index: windows.UINT,
+    path: ?[*]windows.WCHAR,
+    capacity: windows.UINT,
+) callconv(.winapi) windows.UINT;
 extern "kernel32" fn GlobalAlloc(uFlags: windows.UINT, dwBytes: usize) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn GlobalFree(hMem: ?*anyopaque) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn GlobalLock(hMem: *anyopaque) callconv(.winapi) ?*anyopaque;
@@ -92,6 +99,37 @@ pub fn readText(allocator: std.mem.Allocator, owner: Owner) ?[]u8 {
         .windows => readWindowsText(allocator, owner),
         else => null,
     };
+}
+
+/// File paths are owned by the caller. The clipboard retains ownership of HDROP.
+pub fn readFilePaths(allocator: std.mem.Allocator, owner: Owner) ?[][]u8 {
+    if (OpenClipboard(ownerHwnd(owner)) == 0) return null;
+    defer _ = CloseClipboard();
+
+    const drop = GetClipboardData(CF_HDROP) orelse return null;
+    const count = DragQueryFileW(drop, std.math.maxInt(windows.UINT), null, 0);
+    if (count == 0) return null;
+    return readDropPaths(allocator, drop, count) catch null;
+}
+
+fn readDropPaths(allocator: std.mem.Allocator, drop: *anyopaque, count: windows.UINT) ![][]u8 {
+    const paths = try allocator.alloc([]u8, count);
+    errdefer allocator.free(paths);
+    var read: usize = 0;
+    errdefer for (paths[0..read]) |path| allocator.free(path);
+
+    while (read < paths.len) : (read += 1) {
+        const index: windows.UINT = @intCast(read);
+        const length = DragQueryFileW(drop, index, null, 0);
+        if (length == 0) return error.InvalidClipboardFilePath;
+        const buffer = try allocator.alloc(u16, @as(usize, length) + 1);
+        defer allocator.free(buffer);
+        if (DragQueryFileW(drop, index, buffer.ptr, @intCast(buffer.len)) != length) {
+            return error.InvalidClipboardFilePath;
+        }
+        paths[read] = try std.unicode.utf16LeToUtf8Alloc(allocator, buffer[0..length]);
+    }
+    return paths;
 }
 
 pub fn readImageAsPngTemp(allocator: std.mem.Allocator, owner: Owner) ?[]u8 {
@@ -270,6 +308,37 @@ fn saveWindowsDibAsPng(allocator: std.mem.Allocator, hmem: *anyopaque) ?[]u8 {
     if (GdipSaveImageToFile(gdip_bitmap, out_path_w.ptr, &PNG_ENCODER_CLSID, null) != GDIP_OK) return null;
     keep_out_path = true;
     return out_path;
+}
+
+test "Windows file drop clipboard paths preserve Unicode, order and long filenames" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const first = "C:\\文档\\with space.txt";
+    const second = "C:\\long\\" ++ ("界" ** 130) ++ "\\" ++ ("a" ** 150) ++ ".txt";
+    const wide = try std.unicode.utf8ToUtf16LeAlloc(allocator, first ++ "\x00" ++ second ++ "\x00\x00");
+    defer allocator.free(wide);
+
+    // DROPFILES has a 20-byte header. Its first field is the file-list
+    // offset and its last field selects UTF-16.
+    const header_size = 20;
+    const drop = GlobalAlloc(GMEM_MOVEABLE, header_size + wide.len * @sizeOf(u16)) orelse return error.OutOfMemory;
+    defer _ = GlobalFree(drop);
+    const buffer: [*]u8 = @ptrCast(GlobalLock(drop) orelse return error.ClipboardTestLockFailed);
+    @memset(buffer[0..header_size], 0);
+    std.mem.writeInt(u32, buffer[0..4], header_size, .little);
+    std.mem.writeInt(u32, buffer[16..20], 1, .little);
+    @memcpy(buffer[header_size..][0 .. wide.len * @sizeOf(u16)], std.mem.sliceAsBytes(wide));
+    _ = GlobalUnlock(drop);
+
+    const count = DragQueryFileW(drop, std.math.maxInt(windows.UINT), null, 0);
+    try std.testing.expectEqual(@as(windows.UINT, 2), count);
+    const paths = try readDropPaths(allocator, drop, count);
+    defer {
+        for (paths) |path| allocator.free(path);
+        allocator.free(paths);
+    }
+    try std.testing.expectEqualStrings(first, paths[0]);
+    try std.testing.expectEqualStrings(second, paths[1]);
 }
 
 test "platform clipboard normalizes Windows newlines before paste encoding" {
