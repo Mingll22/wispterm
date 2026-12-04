@@ -32,6 +32,17 @@ pub const readText = impl.readText;
 pub const readImageAsPngTemp = impl.readImageAsPngTemp;
 pub const normalizeText = impl.normalizeText;
 
+/// Returns the native file list supplied by the clipboard, with caller-owned paths.
+pub fn readFilePaths(allocator: std.mem.Allocator, owner: Owner) ?[][]u8 {
+    if (@hasDecl(impl, "readFilePaths")) return impl.readFilePaths(allocator, owner);
+    return null;
+}
+
+pub fn freeFilePaths(allocator: std.mem.Allocator, paths: [][]u8) void {
+    for (paths) |path| allocator.free(path);
+    allocator.free(paths);
+}
+
 test "platform clipboard normalizes Windows newlines before paste encoding" {
     const text = try normalizeText(std.testing.allocator, "a\r\nb\rc\nd");
     defer std.testing.allocator.free(text);

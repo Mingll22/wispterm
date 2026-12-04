@@ -346,6 +346,19 @@ fn probeWslInstalledDistro() bool {
     return advapi32.RegQueryValueExW(hkey, value_name, null, null, null, null) == 0;
 }
 
+pub fn wslOption(allocator: std.mem.Allocator, command: CommandLine, short: []const u8, long: []const u8) !?[]const u8 {
+    var args = try std.process.ArgIteratorWindows.init(allocator, command);
+    defer args.deinit();
+    _ = args.skip();
+    while (args.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--exec") or std.mem.eql(u8, arg, "-e") or std.mem.eql(u8, arg, "--")) break;
+        if (std.mem.eql(u8, arg, short) or std.mem.eql(u8, arg, long)) {
+            return if (args.next()) |value| try allocator.dupe(u8, value) else null;
+        }
+    }
+    return null;
+}
+
 pub fn wslInteractiveCommand(buf: []u8, cwd: ?[]const u8) ?[]const u8 {
     var pos: usize = 0;
     if (!appendAscii(buf, &pos, "wsl.exe")) return null;

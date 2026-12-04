@@ -254,12 +254,15 @@ pub fn localPathForTerminalPaste(
     allocator: std.mem.Allocator,
     launch_kind: pty_command.LaunchKind,
     local_path: []const u8,
+    command: ?pty_command.CommandLine,
 ) ?[]u8 {
-    switch (launch_kind) {
-        .wsl => if (platform_wsl.hostPathToGuestPathAlloc(allocator, local_path) catch null) |guest_path| return guest_path,
-        .local, .ssh => {},
-    }
-    return allocator.dupe(u8, local_path) catch null;
+    if (launch_kind != .wsl) return allocator.dupe(u8, local_path) catch null;
+    if (platform_wsl.hostPathToGuestPathAlloc(allocator, local_path) catch null) |path| return path;
+
+    const share = platform_wsl.splitDistroPath(local_path) orelse return null;
+    const distro = (pty_command.wslDistroForCommand(allocator, command) catch null) orelse return null;
+    defer allocator.free(distro);
+    return share.toGuestPath(allocator, distro) catch null;
 }
 
 fn appendLiteral(buf: *[1024]u8, pos: *usize, text: []const u8) bool {
@@ -325,11 +328,23 @@ test "platform remote file exposes WSL command helpers" {
 test "platform remote file adapts local paste paths by terminal launch kind" {
     const allocator = std.testing.allocator;
 
-    const wsl_path = localPathForTerminalPaste(allocator, .wsl, "C:\\Users\\me\\image.png").?;
+    const wsl_path = localPathForTerminalPaste(allocator, .wsl, "C:\\Users\\me\\image.png", null).?;
     defer allocator.free(wsl_path);
     try std.testing.expectEqualStrings("/mnt/c/Users/me/image.png", wsl_path);
 
-    const local_path = localPathForTerminalPaste(allocator, .local, "C:\\Users\\me\\image.png").?;
+    const local_path = localPathForTerminalPaste(allocator, .local, "C:\\Users\\me\\image.png", null).?;
     defer allocator.free(local_path);
     try std.testing.expectEqualStrings("C:\\Users\\me\\image.png", local_path);
+}
+
+test "platform remote file uses the WSL pane distribution for Explorer paths" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const command = try pty_command.allocCommandLineFromUtf8(allocator, "wsl.exe --distribution Ubuntu-G --cd /home/me");
+    defer pty_command.freeCommandLine(allocator, command);
+    const launch_command = pty_command.commandLineFromOwned(command);
+    const path = localPathForTerminalPaste(allocator, .wsl, "\\\\wsl.localhost\\Ubuntu-G\\home\\me\\文档 a.txt", launch_command).?;
+    defer allocator.free(path);
+    try std.testing.expectEqualStrings("/home/me/文档 a.txt", path);
+    try std.testing.expect(localPathForTerminalPaste(allocator, .wsl, "\\\\wsl.localhost\\Debian\\home\\me\\文档 a.txt", launch_command) == null);
 }

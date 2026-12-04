@@ -472,6 +472,15 @@ pub fn tabCommandForKind(kind_raw: []const u8, command_raw: ?[]const u8, current
     return try impl.tabCommandForKind(kind, current_shell);
 }
 
+pub fn wslDistroForCommand(allocator: std.mem.Allocator, command: ?CommandLine) !?[]const u8 {
+    if (comptime backendForOs(builtin.os.tag) != .windows) return null;
+    if (command) |cmd| {
+        if (try impl.wslOption(allocator, cmd, "-d", "--distribution")) |distro| return distro;
+    }
+    var buf: [256]u8 = undefined;
+    return if (wslDefaultDistroName(&buf)) |name| try allocator.dupe(u8, name) else null;
+}
+
 pub fn wslInteractiveCommand(buf: []u8, cwd: ?[]const u8) ?[]const u8 {
     return impl.wslInteractiveCommand(buf, cwd);
 }
