@@ -359,14 +359,20 @@ pub fn rebuildCells(rend: *Renderer) void {
         var bg_count: usize = 0;
         var color_fg_count: usize = 0;
         var skip_next_ri = false;
+        const ime_span = if (rend.ime_span) |span| (if (span.row == row_idx) span else null) else null;
         for (0..render_cols) |col_idx| {
             const snap_idx = row_base + col_idx;
             if (snap_idx >= rend.snap.items.len) break;
             const sc = rend.snap.items[snap_idx];
 
-            const is_cursor = rend.cached_cursor_in_viewport and (col_idx == rend.cached_cursor_x and row_idx == rend.cached_cursor_y);
+            const display_col = if (ime_span) |span|
+                span.displayColumn(row_idx, col_idx, if (sc.wide == .wide) 2 else 1, render_cols) orelse continue
+            else
+                col_idx;
+            const is_cursor = ime_span == null and rend.cached_cursor_in_viewport and
+                col_idx == rend.cached_cursor_x and row_idx == rend.cached_cursor_y;
             const is_selected = isCellSelected(rend, col_idx, row_idx);
-            const col_f: f32 = @floatFromInt(col_idx);
+            const col_f: f32 = @floatFromInt(display_col);
             const cursor_is_block = if (rend.cached_cursor_effective) |s| s == .block else false;
             const decision = cell_geometry.backgroundFor(
                 sc.bg,
@@ -404,10 +410,6 @@ pub fn rebuildCells(rend: *Renderer) void {
                 continue;
             }
 
-            if (rend.ime_span) |span| {
-                if (span.overlaps(row_idx, col_idx, if (sc.wide == .wide) 2 else 1)) continue;
-            }
-
             const char = sc.codepoint;
             if (sc.invisible or char == ghostty_vt.kitty.graphics.unicode.placeholder) continue;
 
@@ -433,8 +435,9 @@ pub fn rebuildCells(rend: *Renderer) void {
                         const next_snap_idx = row_base + col_idx + off;
                         if (next_snap_idx < rend.snap.items.len and col_idx + off < render_cols) {
                             const next_sc = rend.snap.items[next_snap_idx];
-                            if (rend.ime_span) |span| {
-                                if (span.overlaps(row_idx, col_idx + off, if (next_sc.wide == .wide) 2 else 1)) continue;
+                            if (ime_span) |span| {
+                                const next_col = span.displayColumn(row_idx, col_idx + off, if (next_sc.wide == .wide) 2 else 1, render_cols);
+                                if (next_col == null or next_col.? != display_col + off) continue;
                             }
                             if (!next_sc.invisible and font.isRegionalIndicator(next_sc.codepoint)) {
                                 const extras = [1]u21{next_sc.codepoint};
