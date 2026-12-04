@@ -602,7 +602,10 @@ zig build -Doptimize=ReleaseFast -p C:\path\to\preview
 ```
 
 The script uses separate app data and gives the preview window an orange-marked
-Windows taskbar icon. The first launch uses the installed profile's settings and
+Windows taskbar icon. The name passed to `-Name` appears first in the taskbar
+thumbnail title so several previews can be reviewed together. Running the
+launcher again with the same name also labels and shows that preview if it was
+hidden. The first launch uses the installed profile's settings and
 copies its custom themes, window state and saved tab and split layout. Reopened
 panes use fresh shells in their saved local directories. The installed config is
 read as an include and Settings edits go to the preview profile. Local preview

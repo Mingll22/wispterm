@@ -12,9 +12,6 @@ $ErrorActionPreference = 'Stop'
 
 function Set-PreviewIcon([string]$Source, [string]$Exe) {
     Add-Type -AssemblyName System.Drawing
-    if (!('WispTermPreviewWindows' -as [type])) {
-        Add-Type -Path (Join-Path $PSScriptRoot 'preview-native.cs')
-    }
     $sourceIcon = [Drawing.Icon]::ExtractAssociatedIcon($Source)
     $bitmap = New-Object Drawing.Bitmap 48, 48
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
@@ -61,7 +58,7 @@ $data = Join-Path $root 'appdata'
 $statePath = Join-Path $root 'window.json'
 $bin = Join-Path $root 'bin'
 $previewExe = Join-Path $bin 'wispterm-preview.exe'
-$label = 'WispTerm Preview - ' + $Name
+$label = $Name + ' | WispTerm Preview'
 $shell = New-Object -ComObject WScript.Shell
 $installedLink = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\WispTerm.lnk'
 $installedExe = if (Test-Path -LiteralPath $installedLink) { $shell.CreateShortcut($installedLink).TargetPath }
@@ -108,7 +105,11 @@ try {
         throw "Preview $Name already uses a different source build."
     }
 
-    if (!$preview -or $preview.HasExited) {
+    if (!('WispTermPreviewWindows' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'preview-native.cs')
+    }
+    $launching = !$preview -or $preview.HasExited
+    if ($launching) {
         . (Join-Path $PSScriptRoot 'preview-profile.ps1')
         if (Test-Path -LiteralPath $bin) { Remove-Item -LiteralPath $bin -Recurse -Force }
         $configDir = Join-Path $data 'wispterm'
@@ -139,8 +140,18 @@ try {
             Executable = $previewExe
             Source = $Executable
         } | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8
-        Set-PreviewSavedWindowSize $preview (Join-Path $configDir 'state')
     }
+
+    if ($preview.Path -ine $previewExe) { throw "Unexpected executable for preview $Name." }
+    $window = [IntPtr]::Zero
+    for ($i = 0; $i -lt 40 -and !$preview.HasExited; $i++) {
+        $window = [WispTermPreviewWindows]::FindPreviewWindow($preview.Id, !$launching)
+        if ($window -ne [IntPtr]::Zero) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    if ($window -eq [IntPtr]::Zero) { throw "Preview $Name did not open a window." }
+    if ($launching) { Set-PreviewSavedWindowSize $window (Join-Path $configDir 'state') }
+    [WispTermPreviewWindows]::ApplyTaskbarLabel($window, $label)
     Write-Host "$label (PID $($preview.Id))"
     Write-Host $previewExe
 } finally {
