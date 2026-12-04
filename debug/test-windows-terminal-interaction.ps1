@@ -99,9 +99,12 @@ function Start-SmokeWindow() {
         $handle = [WispTermPreviewWindows]::FindPreviewWindow($processId)
         if ($handle -ne [IntPtr]::Zero) { $handle }
     }
-    # Restore without taking the foreground, then use only window-targeted messages.
+    Wait-For "the minimized test window and its first pane" {
+        [TerminalInteractionNative]::IsIconic($window) -and @(Active-Panes).Count -gt 0
+    } | Out-Null
+    # Keep the initial size restoration in the minimized state.
     [TerminalInteractionNative]::ShowWindowAsync($window, 4) | Out-Null
-    Wait-For "the isolated control API" { Test-Path -LiteralPath $discovery } | Out-Null
+    Wait-For "the visible test window" { ![TerminalInteractionNative]::IsIconic($window) } | Out-Null
 }
 
 function Send-WindowMessage([uint32]$Message, [int]$WParam, [IntPtr]$LParam = [IntPtr]::Zero) {
@@ -273,7 +276,7 @@ try {
     $restoredClient = New-Object TerminalInteractionNative+Rect
     [TerminalInteractionNative]::GetClientRect($window, [ref]$restoredClient) | Out-Null
     if ($restoredClient.Right -ne $normalClient.Right -or $restoredClient.Bottom -ne $normalClient.Bottom) {
-        throw "The reopened window did not restore its normal client size."
+        throw "Expected $($normalClient.Right)x$($normalClient.Bottom), reopened at $($restoredClient.Right)x$($restoredClient.Bottom)."
     }
     Capture-Frame "restored"
     [ordered]@{

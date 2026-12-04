@@ -73,6 +73,15 @@ pub const POINT = extern struct {
     y: LONG,
 };
 
+const WINDOWPLACEMENT = extern struct {
+    length: UINT,
+    flags: UINT,
+    showCmd: UINT,
+    ptMinPosition: POINT,
+    ptMaxPosition: POINT,
+    rcNormalPosition: RECT,
+};
+
 pub const MSG = extern struct {
     hwnd: ?HWND,
     message: UINT,
@@ -389,6 +398,9 @@ extern "user32" fn GetKeyState(nVirtKey: INT) callconv(.winapi) i16;
 extern "user32" fn SetWindowTextW(hWnd: HWND, lpString: [*:0]const WCHAR) callconv(.winapi) BOOL;
 extern "user32" fn LoadCursorW(hInstance: ?HINSTANCE, lpCursorName: usize) callconv(.winapi) ?HCURSOR;
 extern "user32" fn GetWindowRect(hWnd: HWND, lpRect: *RECT) callconv(.winapi) BOOL;
+extern "user32" fn IsIconic(hWnd: HWND) callconv(.winapi) BOOL;
+extern "user32" fn GetWindowPlacement(hWnd: HWND, placement: *WINDOWPLACEMENT) callconv(.winapi) BOOL;
+extern "user32" fn SetWindowPlacement(hWnd: HWND, placement: *const WINDOWPLACEMENT) callconv(.winapi) BOOL;
 extern "user32" fn SetWindowPos(hWnd: HWND, hWndInsertAfter: ?HWND, X: INT, Y: INT, cx: INT, cy: INT, uFlags: UINT) callconv(.winapi) BOOL;
 extern "user32" fn SetForegroundWindow(hWnd: HWND) callconv(.winapi) BOOL;
 extern "user32" fn SetCapture(hWnd: HWND) callconv(.winapi) ?HWND;
@@ -1435,6 +1447,18 @@ pub const Window = struct {
 
     /// Resize the window to fit the given client area dimensions.
     pub fn setSize(self: *Window, w: i32, h: i32) void {
+        if (IsIconic(self.hwnd) != 0) {
+            // Resize the frame Windows will restore, keeping the window
+            // minimized and inactive. The normal frame fills its client area.
+            var placement: WINDOWPLACEMENT = undefined;
+            placement.length = @sizeOf(WINDOWPLACEMENT);
+            if (GetWindowPlacement(self.hwnd, &placement) == 0) return;
+            placement.showCmd = @intCast(SW_SHOWMINNOACTIVE);
+            placement.rcNormalPosition.right = placement.rcNormalPosition.left + w;
+            placement.rcNormalPosition.bottom = placement.rcNormalPosition.top + h;
+            _ = SetWindowPlacement(self.hwnd, &placement);
+            return;
+        }
         // We need to account for window chrome (title bar, borders)
         var rect = RECT{
             .left = 0,
