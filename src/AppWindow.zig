@@ -5660,8 +5660,6 @@ pub threadlocal var g_force_rebuild: bool = true;
 pub threadlocal var window_focused: bool = true; // Track window focus state
 
 // Window state persistence.
-const loadWindowState = platform_window_state.loadWindowState;
-const saveWindowGeometry = platform_window_state.saveWindowGeometry;
 const loadQuakeFrame = platform_window_state.loadQuakeFrame;
 const saveQuakeFrame = platform_window_state.saveQuakeFrame;
 
@@ -7164,16 +7162,12 @@ fn rememberQuakeFrame(win: *window_backend.Window) void {
     g_quake_frame = frame;
 }
 
-/// Record the window's top-left while it is in a normal windowed state, so the
-/// save-on-close path can persist a real position when the window is closed while
-/// maximized or fullscreen (those report a maximized rect, not the user's windowed
-/// origin). Skipped in quake mode, which manages its own frame.
-fn rememberWindowedPosition(win: *window_backend.Window) void {
+fn rememberWindowedGeometry(win: *window_backend.Window) void {
     if (g_quake_mode) return;
     if (window_backend.isMinimized(win) or window_backend.isMaximized(win) or window_backend.isFullscreen(win)) return;
     const rect = window_backend.windowRect(win) orelse return;
-    platform_window_state.g_windowed_x = rect.left;
-    platform_window_state.g_windowed_y = rect.top;
+    const fb = window_backend.framebufferSize(win);
+    platform_window_state.rememberWindowedGeometry(rect.left, rect.top, fb.width, fb.height);
 }
 
 fn applyQuakeFrame(win: *window_backend.Window, use_cached_frame: bool) void {
@@ -8115,15 +8109,10 @@ fn runMainLoop(self: *AppWindow) !void {
     var saved_fb_h: ?i32 = null;
     var saved_maximized = false;
     {
-        const saved_state = loadWindowState(allocator);
+        const saved_state = platform_window_state.restoreWindowGeometry(allocator);
         if (saved_state) |s| {
             if (init_x == null) init_x = s.x;
             if (init_y == null) init_y = s.y;
-            // Seed the last-windowed position so a session that stays maximized the
-            // whole time still persists a real origin on close (otherwise (0,0)).
-            // rememberWindowedPosition overwrites this on the first windowed frame.
-            platform_window_state.g_windowed_x = s.x;
-            platform_window_state.g_windowed_y = s.y;
             if (restore_saved_size) {
                 saved_fb_w = s.width;
                 saved_fb_h = s.height;
@@ -8698,9 +8687,7 @@ fn runMainLoop(self: *AppWindow) !void {
         // Process all queued input events (keyboard, mouse, resize)
         input.processEvents(win);
 
-        // Track the last windowed position so a maximized/fullscreen close still
-        // persists where the window was, not (0,0).
-        rememberWindowedPosition(win);
+        rememberWindowedGeometry(win);
         // Fire any due /loop or /watch tasks (UI thread: tab.g_tabs is populated).
         ai_loop_store.tick(std.time.milliTimestamp());
         // Open any tabs requested via `wisptermctl spawn` (queued by the ctl
@@ -9219,16 +9206,9 @@ fn runMainLoop(self: *AppWindow) !void {
             if (g_quake_frame) |f| {
                 saveQuakeFrame(allocator, f.x, f.y, f.width, f.height);
             }
-        } else if (window_backend.windowRect(w)) |rect| {
-            const is_maximized = window_backend.isMaximized(w);
-            if (!is_maximized and !window_backend.isFullscreen(w)) {
-                const fb = window_backend.framebufferSize(w);
-                saveWindowGeometry(allocator, rect.left, rect.top, fb.width, fb.height, false);
-            } else {
-                // Save the last known windowed position; preserve the remembered
-                // windowed size (null leaves the saved width/height untouched).
-                saveWindowGeometry(allocator, platform_window_state.g_windowed_x, platform_window_state.g_windowed_y, null, null, is_maximized);
-            }
+        } else {
+            rememberWindowedGeometry(w);
+            platform_window_state.saveRememberedWindowGeometry(allocator, window_backend.isMaximized(w));
         }
     }
 

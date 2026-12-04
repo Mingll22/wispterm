@@ -28,12 +28,8 @@ pub const QuakeFrame = struct {
     height: i32,
 };
 
-// Last known windowed (non-maximized/fullscreen) top-left, in screen coords.
-// Updated each frame while the window is windowed (see rememberWindowedPosition
-// in AppWindow.zig) so the save-on-close path has a real position to persist when
-// the window is closed while maximized or fullscreen.
-pub threadlocal var g_windowed_x: i32 = 0;
-pub threadlocal var g_windowed_y: i32 = 0;
+// Last usable normal-window geometry for this UI thread.
+threadlocal var last_windowed_geometry: ?WindowState = null;
 
 /// Return the state file path in the platform config directory.
 pub fn stateFilePath(allocator: std.mem.Allocator) ?[]const u8 {
@@ -68,7 +64,7 @@ fn savePersisted(allocator: std.mem.Allocator, state: codec.PersistedState) void
 /// Load saved window geometry. Returns null unless a position is stored and its
 /// restored frame lands on a visible monitor. Size is included only when stored
 /// and non-degenerate.
-pub fn loadWindowState(allocator: std.mem.Allocator) ?WindowState {
+fn loadWindowState(allocator: std.mem.Allocator) ?WindowState {
     const state = loadPersisted(allocator);
     const x = state.x orelse return null;
     const y = state.y orelse return null;
@@ -91,12 +87,23 @@ pub fn loadWindowState(allocator: std.mem.Allocator) ?WindowState {
     return result;
 }
 
-/// Save window geometry (read-modify-write to preserve the onboarding flag).
-/// `width`/`height` are framebuffer pixels; pass null to preserve the last saved
-/// size (e.g. when saving while maximized/fullscreen).
-pub fn saveWindowGeometry(allocator: std.mem.Allocator, x: i32, y: i32, width: ?i32, height: ?i32, maximized: bool) void {
+/// Seed the live window geometry cache from the last saved window.
+pub fn restoreWindowGeometry(allocator: std.mem.Allocator) ?WindowState {
+    last_windowed_geometry = loadWindowState(allocator);
+    return last_windowed_geometry;
+}
+
+pub fn rememberWindowedGeometry(x: i32, y: i32, width: i32, height: i32) void {
+    if (!codec.sizeIsValid(width, height)) return;
+    last_windowed_geometry = .{ .x = x, .y = y, .width = width, .height = height };
+}
+
+/// Use the last usable frame when the native window is minimized, maximized,
+/// or fullscreen at close.
+pub fn saveRememberedWindowGeometry(allocator: std.mem.Allocator, maximized: bool) void {
+    const geometry = last_windowed_geometry orelse return;
     const current = loadPersisted(allocator);
-    var next = codec.mergeGeometry(current, x, y, width, height);
+    var next = codec.mergeGeometry(current, geometry.x, geometry.y, geometry.width, geometry.height);
     next.maximized = maximized;
     savePersisted(allocator, next);
 }

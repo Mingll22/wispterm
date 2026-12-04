@@ -26,6 +26,9 @@ public static class TerminalInteractionNative {
     public struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int mode);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] public static extern bool PostThreadMessage(uint thread, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, ref Point point);
@@ -238,7 +241,25 @@ try {
     })
     Capture-Frame "divider-dragged"
 
-    Close-SmokeWindow
+    $normalClient = New-Object TerminalInteractionNative+Rect
+    [TerminalInteractionNative]::GetClientRect($window, [ref]$normalClient) | Out-Null
+    [TerminalInteractionNative]::ShowWindowAsync($window, 7) | Out-Null
+    Wait-For "the minimized test window" { [TerminalInteractionNative]::IsIconic($window) } | Out-Null
+    # A minimized window discards input, including the in-app confirmation key.
+    # Stop this isolated UI thread via its normal message-loop exit.
+    [uint32]$owner = 0
+    $thread = [TerminalInteractionNative]::GetWindowThreadProcessId($window, [ref]$owner)
+    if (!$thread -or $owner -ne $smokeProcess.Id -or
+        ![TerminalInteractionNative]::PostThreadMessage($thread, 0x0012, [IntPtr]::Zero, [IntPtr]::Zero) -or
+        !$smokeProcess.WaitForExit(10000)) {
+        throw "Could not exit the minimized test window through its message loop."
+    }
+    $state = Get-Content -LiteralPath (Join-Path $configDir "state") -Raw
+    if ($state -notmatch "(?m)^window-width = $($normalClient.Right)\r?$" -or
+        $state -notmatch "(?m)^window-height = $($normalClient.Bottom)\r?$" -or
+        $state -match "(?m)^window-[xy] = -32000\r?$") {
+        throw "Closing while minimized did not keep the last normal window geometry."
+    }
     Start-SmokeWindow
     $after = @(Wait-For "the saved split and its focused pane" {
         $list = @(Active-Panes)
@@ -249,8 +270,14 @@ try {
     if ([Math]::Abs($after[0].w - $ratio) -gt 0.005 -or [Math]::Abs($after[0].w - $before[0].w) -gt 0.005) {
         throw "Split ratio before close $($before[0].w), saved $ratio, after reopening $($after[0].w)."
     }
+    $restoredClient = New-Object TerminalInteractionNative+Rect
+    [TerminalInteractionNative]::GetClientRect($window, [ref]$restoredClient) | Out-Null
+    if ($restoredClient.Right -ne $normalClient.Right -or $restoredClient.Bottom -ne $normalClient.Bottom) {
+        throw "The reopened window did not restore its normal client size."
+    }
     Capture-Frame "restored"
     [ordered]@{
+        minimized_close_restored_size = "$($restoredClient.Right)x$($restoredClient.Bottom)"
         scrollback_lines = 600
         wheel_detents = 18
         scrollback_changed_pixel_samples = $changed
