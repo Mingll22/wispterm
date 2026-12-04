@@ -730,11 +730,10 @@ fn formatTerminalClipboardPaths(allocator: std.mem.Allocator, surface: *const Su
     const command = if (surface.respawn_command) |saved| platform_pty_command.commandLineFromOwned(saved) else null;
     var text: std.ArrayList(u8) = .empty;
     errdefer text.deinit(allocator);
-    for (paths, 0..) |path, index| {
+    for (paths) |path| {
         const visible_path = platform_remote_file.localPathForTerminalPaste(allocator, surface.launch_kind, path, command) orelse
             return error.ClipboardPathsUnavailable;
         defer allocator.free(visible_path);
-        if (index > 0) try text.append(allocator, ' ');
         try file_drop_path.appendTerminalPath(&text, allocator, visible_path, syntax);
     }
     return text.toOwnedSlice(allocator);
@@ -799,6 +798,7 @@ fn appendClipboardPathsToAiChat(chat: *AppWindow.ai_chat.Session) bool {
 
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(allocator);
+    text.append(allocator, ' ') catch return false;
     for (paths) |path| {
         const formatted = file_drop_path.formatDroppedPath(allocator, path) catch return false;
         defer allocator.free(formatted);
