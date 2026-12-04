@@ -261,6 +261,19 @@ When adding more UI automation, follow the same pattern:
 - Always clean up test windows with `CloseMainWindow()`, then `Stop-Process
   -Force` if the process remains.
 
+For the desktop terminal interaction and workspace restore regression, use a
+native Windows candidate build and run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\debug\test-windows-terminal-interaction.ps1 -ExePath .\zig-out\bin\wispterm.exe
+```
+
+The script opens an isolated profile without taking focus. It captures
+scrollback before and after wheel input, checks both grids during window
+resize, drags the divider, and verifies the split ratio and focused pane
+after a normal close and reopen. Screenshots and metrics are saved under
+`zig-out` or the supplied `-OutDir`.
+
 For Windows-native D3D11 Phase IV parity, use the normal-session smoke script
 against an explicitly built D3D11 executable:
 
