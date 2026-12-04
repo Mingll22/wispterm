@@ -278,9 +278,17 @@ try {
     if ($restoredClient.Right -ne $normalClient.Right -or $restoredClient.Bottom -ne $normalClient.Bottom) {
         throw "Expected $($normalClient.Right)x$($normalClient.Bottom), reopened at $($restoredClient.Right)x$($restoredClient.Bottom)."
     }
+    Read-Control @{ cmd = "send-text"; id = $after[0].id; data = "echo REOPENED-LEFT`r" } | Out-Null
+    Read-Control @{ cmd = "send-text"; id = $after[1].id; data = "echo REOPENED-RIGHT`r" } | Out-Null
+    Wait-For "terminal input after reopening" {
+        $leftText = Read-Control @{ cmd = "get-text"; id = $after[0].id; recent = 12 }
+        $rightText = Read-Control @{ cmd = "get-text"; id = $after[1].id; recent = 12 }
+        $leftText -match "(?m)^REOPENED-LEFT\r?$" -and $rightText -match "(?m)^REOPENED-RIGHT\r?$"
+    } | Out-Null
     Capture-Frame "restored"
     [ordered]@{
         minimized_close_restored_size = "$($restoredClient.Right)x$($restoredClient.Bottom)"
+        input_after_reopen = "both panes"
         scrollback_lines = 600
         wheel_detents = 18
         scrollback_changed_pixel_samples = $changed
