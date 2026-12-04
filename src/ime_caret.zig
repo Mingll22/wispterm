@@ -97,8 +97,13 @@ pub const Span = struct {
     start: usize,
     end: usize,
 
-    pub fn overlaps(self: Span, row: usize, col: usize, width: usize) bool {
-        return self.row == row and col < self.end and col + width > self.start;
+    /// Reserve the composition cells without overwriting the text after the
+    /// caret. A whole glyph must still fit inside the pane after translation.
+    pub fn displayColumn(self: Span, row: usize, col: usize, width: usize, cols: usize) ?usize {
+        if (row != self.row) return col;
+        if (col < self.start) return if (col + width <= self.start) col else null;
+        const shifted = col + self.end - self.start;
+        return if (shifted + width <= cols) shifted else null;
     }
 };
 
@@ -176,7 +181,7 @@ fn inverseBlank(page: anytype, cell: anytype) bool {
     return page.styles.get(page.memory, cell.style_id).flags.inverse;
 }
 
-test "preedit fits the pane and masks overlapping wide cells" {
+test "preedit fits the pane and leaves complete suffix glyphs visible" {
     const width = struct {
         fn get(cp: u21) usize {
             return switch (cp) {
@@ -188,9 +193,14 @@ test "preedit fits the pane and masks overlapping wide cells" {
     }.get;
     const shifted = fitPreedit("a中", 4, 7, 8, width).?;
     try std.testing.expectEqual(Span{ .row = 4, .start = 5, .end = 8 }, shifted.span);
-    try std.testing.expect(shifted.span.overlaps(4, 4, 2));
-    try std.testing.expect(!shifted.span.overlaps(4, 4, 1));
-    try std.testing.expect(!shifted.span.overlaps(3, 5, 1));
+    try std.testing.expectEqual(@as(?usize, null), shifted.span.displayColumn(4, 4, 2, 8));
+    try std.testing.expectEqual(@as(?usize, 4), shifted.span.displayColumn(4, 4, 1, 8));
+    try std.testing.expectEqual(@as(?usize, 5), shifted.span.displayColumn(3, 5, 1, 8));
+
+    // The existing closing bracket at the caret moves past the composition.
+    const inline_span = fitPreedit("qis", 4, 2, 8, width).?.span;
+    try std.testing.expectEqual(@as(?usize, 5), inline_span.displayColumn(4, 2, 1, 8));
+    try std.testing.expectEqual(@as(?usize, null), inline_span.displayColumn(4, 4, 2, 8));
     const clipped = fitPreedit("中́abc", 4, 2, 3, width).?;
     try std.testing.expectEqualStrings("abc", clipped.text);
     try std.testing.expect(fitPreedit("中", 4, 0, 1, width) == null);

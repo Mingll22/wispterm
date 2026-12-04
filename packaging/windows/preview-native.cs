@@ -91,18 +91,37 @@ public static class WispTermPreviewWindows
 
     public static IntPtr FindPreviewWindow(uint previewProcessId)
     {
+        return FindPreviewWindow(previewProcessId, false);
+    }
+
+    public static IntPtr FindPreviewWindow(uint previewProcessId, bool includeHidden)
+    {
         var result = IntPtr.Zero;
         var name = new StringBuilder(64);
         EnumWindows((hwnd, ignored) =>
         {
             uint owner;
             GetWindowThreadProcessId(hwnd, out owner);
-            if (owner != previewProcessId || !IsWindowVisible(hwnd)) return true;
+            if (owner != previewProcessId || (!includeHidden && !IsWindowVisible(hwnd))) return true;
             if (GetClassName(hwnd, name, name.Capacity) == 0 || name.ToString() != "WispTermWindowClass") return true;
             result = hwnd;
             return false;
         }, IntPtr.Zero);
         return result;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetWindowText(IntPtr hwnd, string title);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ShowWindowAsync(IntPtr hwnd, int command);
+
+    public static void ApplyTaskbarLabel(IntPtr window, string title)
+    {
+        if (!SetWindowText(window, title)) throw new Win32Exception();
+        const int ShowMinimizedNoActivate = 7;
+        if (!IsWindowVisible(window) && !ShowWindowAsync(window, ShowMinimizedNoActivate))
+            throw new Win32Exception();
     }
 
     [StructLayout(LayoutKind.Sequential)]

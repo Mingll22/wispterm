@@ -242,7 +242,7 @@ sessions hide the readout.
 | Send a queued follow-up into the conversation now | **Enter** on Queued Prompts | **Enter** on Queued Prompts |
 | Return a queued follow-up to the input to edit | **Esc** on Queued Prompts | **Esc** on Queued Prompts |
 | Copy selection (right-click) | Right-click a selection | Right-click a selection |
-| Paste text | **Ctrl+V**; **Ctrl+Shift+V** also pastes text when the clipboard has no image | **Cmd+V**; **Cmd+Shift+V** also pastes text when the clipboard has no image |
+| Paste text or Windows file paths | **Ctrl+V**; **Ctrl+Shift+V** also pastes them when the clipboard has no image | **Cmd+V**; **Cmd+Shift+V** also pastes text when the clipboard has no image |
 | Paste clipboard image | **Ctrl+Shift+V** | **Cmd+Shift+V** |
 | Move focus to adjacent panel | **Alt** + arrow keys (passed through to full-screen apps) | **Opt** + arrow keys (passed through to full-screen apps) |
 | Focus panel 1–9 by number | **Ctrl+1**–**9** | **Cmd+1**–**9** |

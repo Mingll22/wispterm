@@ -1,4 +1,4 @@
-//! Pure formatting for a file path dropped onto the AI chat composer.
+//! Format file references for the chat composer and terminal input.
 //!
 //! No platform/AppWindow imports so it runs in the fast test suite (mirrors
 //! assistant/conversation/layout.zig / assistant/sidebar/panel.zig). The drop pipeline
@@ -31,6 +31,77 @@ pub fn formatDroppedPath(allocator: std.mem.Allocator, raw: []const u8) std.mem.
     }
     try out.append(allocator, ' ');
     return out.toOwnedSlice(allocator);
+}
+
+pub const TerminalSyntax = enum { windows, powershell, posix };
+
+/// Append a path to pasted terminal input, separated from surrounding text.
+/// The clipboard contents form one paste without sending an Enter key.
+pub fn appendTerminalPath(
+    out: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
+    path: []const u8,
+    syntax: TerminalSyntax,
+) !void {
+    for (path) |byte| {
+        if (std.ascii.isControl(byte)) return error.InvalidClipboardFilePath;
+    }
+
+    const special = switch (syntax) {
+        .windows => " &()^!%",
+        .powershell => " &'()[]{};,`$#@",
+        .posix => " \\\"'`$&;|()<>*?!#[]{}~",
+    };
+    if (out.items.len == 0) try out.append(allocator, ' ');
+    if (std.mem.indexOfAny(u8, path, special) == null) {
+        try out.appendSlice(allocator, path);
+    } else if (syntax == .windows) {
+        try out.append(allocator, '"');
+        try out.appendSlice(allocator, path);
+        try out.append(allocator, '"');
+    } else {
+        try out.append(allocator, '\'');
+        for (path) |byte| {
+            if (byte == '\'') {
+                try out.appendSlice(allocator, if (syntax == .posix) "'\\''" else "''");
+            } else {
+                try out.append(allocator, byte);
+            }
+        }
+        try out.append(allocator, '\'');
+    }
+    try out.append(allocator, ' ');
+}
+
+test "terminal file paths use the destination's quoting and reject line breaks" {
+    const allocator = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+
+    try appendTerminalPath(&out, allocator, "C:\\文档\\a b.txt", .windows);
+    try std.testing.expectEqualStrings(" \"C:\\文档\\a b.txt\" ", out.items);
+    out.clearRetainingCapacity();
+
+    try appendTerminalPath(&out, allocator, "C:\\文档\\a '$name'.txt", .powershell);
+    try std.testing.expectEqualStrings(" 'C:\\文档\\a ''$name''.txt' ", out.items);
+    out.clearRetainingCapacity();
+
+    try appendTerminalPath(&out, allocator, "/mnt/c/文档/a '$name'.txt", .posix);
+    try std.testing.expectEqualStrings(" '/mnt/c/文档/a '\\''$name'\\''.txt' ", out.items);
+    out.clearRetainingCapacity();
+
+    try std.testing.expectError(error.InvalidClipboardFilePath, appendTerminalPath(&out, allocator, "/mnt/c/a\nb", .posix));
+    try std.testing.expectEqual(@as(usize, 0), out.items.len);
+}
+
+test "terminal file lists add a single space between and around path tokens" {
+    const allocator = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+
+    try appendTerminalPath(&out, allocator, "/mnt/f/one.txt", .posix);
+    try appendTerminalPath(&out, allocator, "/mnt/f/two files.txt", .posix);
+    try std.testing.expectEqualStrings(" /mnt/f/one.txt '/mnt/f/two files.txt' ", out.items);
 }
 
 fn needsQuoting(raw: []const u8) bool {
