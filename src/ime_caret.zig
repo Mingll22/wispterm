@@ -90,6 +90,24 @@ pub const WindowState = struct {
     surface: ?*const anyopaque = null,
     composing: bool = false,
     display: union(enum) { overlay, hidden, terminal: []const u8 } = .overlay,
+
+    pub fn shouldSampleCursor(self: WindowState, composing: bool) bool {
+        return !composing or !self.composing or self.tracker.committed.x < 0;
+    }
+
+    pub fn updateAnchor(self: *WindowState, composing: bool, sample: ?Sample) ?Sample {
+        if (sample) |point| {
+            if (composing and !self.composing) {
+                // The first visible composition frame has the current cursor.
+                // Its previous position may have been stable before the last edit.
+                self.tracker = .{ .last_sample = point, .committed = point };
+            } else {
+                _ = self.tracker.commit(point);
+            }
+        }
+        self.composing = composing;
+        return if (self.tracker.committed.x >= 0) self.tracker.committed else sample;
+    }
 };
 
 pub const Span = struct {
@@ -228,6 +246,24 @@ test "a moved terminal_cursor caret re-arms the two-frame wait" {
     const b: Sample = .{ .x = 5, .y = 9, .source = .terminal_cursor };
     try std.testing.expectEqual(@as(?Sample, null), t.commit(b));
     try std.testing.expectEqual(b, t.commit(b).?);
+}
+
+test "composition starts at the latest visible cursor and keeps its anchor" {
+    var window: WindowState = .{};
+    const before_suffix: Sample = .{ .x = 14, .y = 2, .source = .terminal_cursor };
+    const end_of_line: Sample = .{ .x = 18, .y = 2, .source = .terminal_cursor };
+    _ = window.updateAnchor(false, before_suffix);
+    _ = window.updateAnchor(false, before_suffix);
+
+    try std.testing.expect(window.shouldSampleCursor(true));
+    try std.testing.expectEqual(end_of_line, window.updateAnchor(true, end_of_line).?);
+    try std.testing.expect(!window.shouldSampleCursor(true));
+    try std.testing.expectEqual(end_of_line, window.updateAnchor(true, null).?);
+
+    // Once composition ends, normal stabilization applies to the next edit.
+    try std.testing.expect(window.shouldSampleCursor(false));
+    try std.testing.expectEqual(end_of_line, window.updateAnchor(false, before_suffix).?);
+    try std.testing.expectEqual(before_suffix, window.updateAnchor(false, before_suffix).?);
 }
 
 test "visual_inverse caret commits immediately" {

@@ -21,6 +21,7 @@ const cell_geometry = @import("cell_geometry.zig");
 const text_style = @import("../font/terminal_style.zig");
 const frame_timing = @import("../appwindow/frame_timing.zig");
 const ime_caret = @import("../ime_caret.zig");
+const background_image = @import("background_image.zig");
 
 pub const ImeComposition = struct { surface: *Surface, span: ime_caret.Span };
 pub threadlocal var ime_composition: ?ImeComposition = null;
@@ -333,7 +334,7 @@ pub fn rebuildCells(rend: *Renderer) void {
     const row_start: usize = if (rend.rebuild_rows_only) rend.rebuild_row_start else 0;
     const row_end: usize = @min(render_rows, if (rend.rebuild_rows_only) rend.rebuild_row_end else render_rows);
     image_renderer.uploadPending(rend);
-    const normal_bg_alpha: f32 = if (AppWindow.background_image.g_enabled) gpu.background_opacity else 1.0;
+    const normal_bg_alpha: f32 = if (background_image.g_enabled) gpu.background_opacity else 1.0;
     var allocation_failed = false;
 
     rows: for (row_start..row_end) |row_idx| {

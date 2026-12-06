@@ -129,6 +129,12 @@ modifiers and unfocused keys can legitimately produce no frame. See the
 [logger](../src/render_diagnostics.zig), [timing stats](../src/appwindow/frame_latency.zig),
 and [main-loop wiring](../src/AppWindow.zig) when changing the probe.
 
+For inline IME placement, move the terminal cursor from within a line to its end
+and start a new composition before the next redraw. The first visible preedit
+should follow the new cursor. It should stay anchored while the TUI updates and
+keep adjacent text visible when composing mid-line. Ghostty also [positions its
+IME from the current terminal cursor](https://github.com/ghostty-org/ghostty/blob/4dcb09ada0c0909717d92547623b26eafa50ca8a/src/Surface.zig#L2090-L2112).
+
 ## Why The UI Is Custom Drawn
 
 WispTerm's main terminal UI is intentionally custom drawn instead of composed
