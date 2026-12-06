@@ -13,7 +13,7 @@ const app_window = @embedFile("../AppWindow.zig");
 
 /// Frozen at the current baseline; the ratchet may only ratchet DOWN.
 /// Split layout consumers import the owning module directly.
-const reexport_ceiling: usize = 15;
+const reexport_ceiling: usize = 14;
 
 fn reexportCount(source: []const u8) usize {
     return scan.countTopLevelLinesContaining(source, "pub const ", "= @import(");

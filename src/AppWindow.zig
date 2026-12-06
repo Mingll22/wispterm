@@ -133,7 +133,7 @@ const ui_effect = @import("appwindow/ui_effect.zig");
 pub const UiEffect = ui_effect.UiEffect;
 const bench_driver = @import("benchmark/driver.zig");
 const bench_report = @import("benchmark/report.zig");
-pub const background_image = @import("renderer/background_image.zig");
+const background_image = @import("renderer/background_image.zig");
 pub const file_explorer = @import("file_explorer.zig");
 const file_explorer_renderer = @import("renderer/file_explorer_renderer.zig");
 const right_dock_renderer = @import("renderer/right_dock_renderer.zig");
@@ -7753,23 +7753,12 @@ fn syncImeCaretPosition(win: *window_backend.Window, split_count: usize) void {
         break :blk .{
             terminal.cols,
             terminal.rows,
-            if (!win.ime_composing or !ime.composing or ime.tracker.committed.x < 0)
-                ime_caret.terminalSample(terminal)
-            else
-                null,
+            if (ime.shouldSampleCursor(win.ime_composing)) ime_caret.terminalSample(terminal) else null,
         };
     };
-    ime.composing = win.ime_composing;
     if (rows == 0 or cols == 0) return;
-    if (sample) |point| {
-        _ = ime.tracker.commit(point);
-    }
-    // Keep the stable grid cell during composition. Convert it to pixels
-    // again so changes to padding, splits or sidebar geometry are respected.
-    const caret = if (ime.tracker.committed.x >= 0)
-        ime.tracker.committed
-    else
-        sample orelse return;
+    // Convert the retained grid anchor to pixels again after layout changes.
+    const caret = ime.updateAnchor(win.ime_composing, sample) orelse return;
     const row: usize = @min(@as(usize, @intCast(caret.y)), rows - 1);
     var col: usize = @min(@as(usize, @intCast(caret.x)), cols - 1);
 
@@ -8820,7 +8809,6 @@ fn runMainLoop(self: *AppWindow) !void {
             remote_sync.syncLayout(remoteSyncHost(), allocator);
             control_api.syncPanes(allocator);
             control_api.syncUiState(allocator);
-            syncImeCaretPosition(win, count);
 
             // Layout can resize a surface and end synchronized output. Check
             // the resulting surfaces before counting a frame or taking a DXGI
@@ -8830,6 +8818,8 @@ fn runMainLoop(self: *AppWindow) !void {
                 window_backend.pumpAppEvents(@as(f64, @floatFromInt(wait_ms)) / 1000.0);
                 continue;
             }
+            // IME composition starts from the cursor in a visible frame.
+            syncImeCaretPosition(win, count);
             break :layout count;
         } else 0;
         if (blink.due) g_gate_last_blink_render = gate_now;
